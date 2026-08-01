@@ -31,6 +31,16 @@ export interface DetectedQr {
 /** どの実装でデコードしているか。診断表示に使う */
 export type QrDecoderKind = "barcode-detector" | "zxing";
 
+export interface DetectOptions {
+  /**
+   * 時間をかけて総当たりするか。
+   *
+   * ライブ映像は毎秒何度も走るため、1回あたりを短く保って試行回数を稼ぐ方が有利
+   * （既定の `false`）。静止画は1回きりの処理なので、試せる方式をすべて試した方がよい。
+   */
+  exhaustive?: boolean;
+}
+
 export interface QrDecoder {
   readonly kind: QrDecoderKind;
   /**
@@ -38,7 +48,10 @@ export interface QrDecoder {
    *
    * @returns 検出できたQR。見つからなければ空配列。ZXing は常に最大1件
    */
-  detect(canvas: HTMLCanvasElement): Promise<readonly DetectedQr[]>;
+  detect(
+    canvas: HTMLCanvasElement,
+    options?: DetectOptions,
+  ): Promise<readonly DetectedQr[]>;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -168,7 +181,7 @@ async function createZxingDecoder(): Promise<QrDecoder> {
 
   return {
     kind: "zxing",
-    detect(canvas) {
+    detect(canvas, options) {
       const context = canvas.getContext("2d", { willReadFrequently: true });
       if (context === null) return Promise.resolve([]);
 
@@ -179,25 +192,34 @@ async function createZxingDecoder(): Promise<QrDecoder> {
         imageData.height,
       );
 
-      const Binarizer = binarizers[binarizerIndex];
-      binarizerIndex = (binarizerIndex + 1) % binarizers.length;
-
-      try {
-        const result = reader.decode(new BinaryBitmap(new Binarizer(source)));
-        const points = result
-          .getResultPoints()
-          // 見つからなかったパターンが null で入ることがある
-          .filter((point) => point !== null && point !== undefined)
-          .map((point) => ({ x: point.getX(), y: point.getY() }));
-
-        return Promise.resolve([{ text: result.getText(), points }]);
-      } catch {
-        // QRが写っていないフレームでは例外が飛ぶ。読み取り中は当たり前に起きるので握りつぶす。
-        // 読み取り内容が例外に含まれる可能性があるため、ログにも出さない（設計原則 2）
-        return Promise.resolve([]);
-      } finally {
-        reader.reset();
+      // 静止画は1回きりの処理なので両方試す。ライブは交互に当てて試行回数を稼ぐ
+      let candidates: typeof binarizers;
+      if (options?.exhaustive === true) {
+        candidates = binarizers;
+      } else {
+        candidates = [binarizers[binarizerIndex]];
+        binarizerIndex = (binarizerIndex + 1) % binarizers.length;
       }
+
+      for (const Binarizer of candidates) {
+        try {
+          const result = reader.decode(new BinaryBitmap(new Binarizer(source)));
+          const points = result
+            .getResultPoints()
+            // 見つからなかったパターンが null で入ることがある
+            .filter((point) => point !== null && point !== undefined)
+            .map((point) => ({ x: point.getX(), y: point.getY() }));
+
+          return Promise.resolve([{ text: result.getText(), points }]);
+        } catch {
+          // QRが写っていないフレームでは例外が飛ぶ。読み取り中は当たり前に起きるので握りつぶす。
+          // 読み取り内容が例外に含まれる可能性があるため、ログにも出さない（設計原則 2）
+        } finally {
+          reader.reset();
+        }
+      }
+
+      return Promise.resolve([]);
     },
   };
 }

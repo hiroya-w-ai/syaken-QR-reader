@@ -19,6 +19,7 @@ import {
   ChevronDown,
   ChevronUp,
   CircleCheck,
+  FileText,
   ImageUp,
   Loader2,
   RotateCcw,
@@ -37,7 +38,10 @@ import {
 import { QrCamera, type ScanOutcome } from "@/components/qr-camera";
 import { VehicleRegistrationForm } from "@/components/vehicle-registration-form";
 import { Button } from "@/components/ui/button";
-import { decodeQrFromImageFile } from "@/lib/decode-image-file";
+import {
+  decodeQrFromImageFile,
+  type ImageScanDiagnostics,
+} from "@/lib/decode-image-file";
 
 /**
  * 動作確認用のダミーサンプル。
@@ -69,6 +73,80 @@ interface ImageScanMessage {
   text: string;
 }
 
+const IMAGE_LOADER_LABELS: Record<ImageScanDiagnostics["loader"], string> = {
+  "image-bitmap": "createImageBitmap",
+  "img-element": "img要素（フォールバック）",
+};
+
+const IMAGE_DECODER_LABELS: Record<ImageScanDiagnostics["decoderKind"], string> = {
+  "barcode-detector": "ネイティブ（BarcodeDetector）",
+  zxing: "ZXing（JavaScript）",
+};
+
+/**
+ * 写真からの読み取りの診断情報。
+ *
+ * 読めないときに「画像が描けていない」のか「画像は描けているがQRが見つからない」のかを
+ * 切り分けるために出す。輝度が真っ白（min も max も 255 付近）なら前者。
+ * **QRの内容は含めない**（CLAUDE.md 設計原則 2）。
+ */
+function ImageDiagnosticsPanel({
+  diagnostics,
+}: {
+  diagnostics: ImageScanDiagnostics;
+}) {
+  const { luminance } = diagnostics;
+  // 画像が描けていれば、券面の白と QR の黒で輝度の幅が出る
+  const looksBlank = luminance.max - luminance.min < 16;
+
+  return (
+    <details className="rounded-lg border border-border p-2 text-xs">
+      <summary className="cursor-pointer text-muted-foreground">
+        写真の読み取り診断情報
+      </summary>
+      <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-mono">
+        <dt className="text-muted-foreground">認識エンジン</dt>
+        <dd>{IMAGE_DECODER_LABELS[diagnostics.decoderKind]}</dd>
+
+        <dt className="text-muted-foreground">画像の読み込み</dt>
+        <dd>{IMAGE_LOADER_LABELS[diagnostics.loader]}</dd>
+
+        <dt className="text-muted-foreground">元画像</dt>
+        <dd>
+          {diagnostics.sourceWidth}×{diagnostics.sourceHeight}
+        </dd>
+
+        <dt className="text-muted-foreground">試行</dt>
+        <dd>
+          <ul>
+            {diagnostics.attempts.map((attempt) => (
+              <li key={attempt.divisor}>
+                1/{attempt.divisor}（{attempt.width}×{attempt.height}）→{" "}
+                {attempt.found > 0 ? `${attempt.found}件` : "検出なし"}
+              </li>
+            ))}
+          </ul>
+        </dd>
+
+        <dt className="text-muted-foreground">画像の輝度</dt>
+        <dd>
+          min {luminance.min} / max {luminance.max} / 平均 {luminance.mean}
+        </dd>
+
+        <dt className="text-muted-foreground">所要時間</dt>
+        <dd>{diagnostics.elapsedMs} ms</dd>
+      </dl>
+
+      {looksBlank && (
+        <p className="mt-2 text-destructive">
+          画像がほぼ一様です。写真を canvas
+          へ描けていない可能性があります（QRの写り方ではなく、読み込み処理の問題）。
+        </p>
+      )}
+    </details>
+  );
+}
+
 export default function Home() {
   const [segments, setSegments] = useState<readonly string[]>([]);
   const [manualText, setManualText] = useState("");
@@ -78,6 +156,8 @@ export default function Home() {
   );
   const [isDecodingImage, setIsDecodingImage] = useState(false);
   const [imageMessage, setImageMessage] = useState<ImageScanMessage | null>(null);
+  const [imageDiagnostics, setImageDiagnostics] =
+    useState<ImageScanDiagnostics | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
@@ -131,9 +211,12 @@ export default function Home() {
   const handleImageFile = async (file: File) => {
     setIsDecodingImage(true);
     setImageMessage(null);
+    setImageDiagnostics(null);
 
     try {
-      const { texts, singleOnly } = await decodeQrFromImageFile(file);
+      const { texts, singleOnly, diagnostics } = await decodeQrFromImageFile(file);
+      // 読めなかった原因を実機で切り分けられるようにする。QRの内容は含まない（設計原則 2）
+      setImageDiagnostics(diagnostics);
       const valid = texts.filter(isShakenQrSegment);
 
       if (valid.length === 0) {
@@ -183,6 +266,7 @@ export default function Home() {
     setSegments([]);
     setResult(null);
     setImageMessage(null);
+    setImageDiagnostics(null);
     setIsScanning(true);
   };
 
@@ -210,6 +294,7 @@ export default function Home() {
     setIsScanning(false);
     setResult(null);
     setImageMessage(null);
+    setImageDiagnostics(null);
     setSegments(next);
   };
 
@@ -245,6 +330,25 @@ export default function Home() {
           読み取りと解析はすべてこの端末上で行われ、外部へ送信されません。
         </p>
       </header>
+
+      {/*
+        実機検証の結果、A4の「自動車検査証記録事項」は一番右のQRまで確実に読める一方、
+        電子車検証（A6・厚紙）はQRが小さく光沢もあって読み取れないことが分かった。
+        どちらも同じレコードを印字したものなので、読みやすい方を正とする運用にしている。
+      */}
+      <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 p-3">
+        <FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <div className="flex flex-col gap-1 text-sm">
+          <p className="font-medium">
+            A4の「自動車検査証記録事項」を読み取ってください
+          </p>
+          <p className="text-xs text-muted-foreground">
+            電子車検証（A6・厚紙）の券面QRは小さく、表面の光沢もあって読み取れないことが
+            あります。記録事項は同じ内容がA4に大きく印字されており、確実に読み取れます。
+            電子車検証しか手元にない場合も試せますが、読めないことがあります。
+          </p>
+        </div>
+      </div>
 
       <section className="flex flex-col gap-3">
         {/*
@@ -310,6 +414,10 @@ export default function Home() {
           >
             {imageMessage.text}
           </p>
+        )}
+
+        {imageDiagnostics !== null && (
+          <ImageDiagnosticsPanel diagnostics={imageDiagnostics} />
         )}
       </section>
 
