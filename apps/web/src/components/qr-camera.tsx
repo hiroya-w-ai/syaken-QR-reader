@@ -50,6 +50,19 @@ const REQUESTED_FRAME = { width: 1920, height: 1080 } as const;
  */
 const MAX_DECODE_SIZE = 1280;
 
+/**
+ * デコード画像の周囲に合成する白い余白の割合（切り出し一辺に対する比率）。
+ *
+ * QRコードは規格上、周囲に4モジュール分の白い余白（クワイエットゾーン）を必要とし、
+ * デコーダはここを使ってQRの境界を判定する。券面のQRが小さいと、利用者はカメラを
+ * 近づけてガイド枠いっぱいに写すことになり、**余白が枠の外に出てしまう**。
+ * 特に券面の端にあるQRは、余白側に券面の縁や背景が入り込む。
+ *
+ * 切り出した映像を縮小せずに中央へ置き、周囲を白で埋めることで、
+ * 実物に手を加えずクワイエットゾーンを満たせる。
+ */
+const QUIET_ZONE_RATIO = 0.15;
+
 /** デコードを試みる間隔（ミリ秒）。毎フレーム回すと発熱するので間引く */
 const DECODE_INTERVAL_MS = 120;
 
@@ -352,16 +365,22 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
         // 通常は等倍。上限を超える解像度の端末でだけ整数分の1に落とす
         const decodeSize = toDecodeSize(cropSize);
 
-        canvas.width = decodeSize;
-        canvas.height = decodeSize;
+        // 映像は等倍のまま中央に置き、周囲を白で埋めてクワイエットゾーンを作る
+        const padding = Math.round(decodeSize * QUIET_ZONE_RATIO);
+        const paddedSize = decodeSize + padding * 2;
+
+        canvas.width = paddedSize;
+        canvas.height = paddedSize;
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, paddedSize, paddedSize);
         context.drawImage(
           video,
           sourceX,
           sourceY,
           cropSize,
           cropSize,
-          0,
-          0,
+          padding,
+          padding,
           decodeSize,
           decodeSize,
         );
@@ -372,9 +391,12 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
 
         if (detected.length === 0) return;
 
-        // 切り出した領域の座標をガイド枠内の相対座標に直す
+        // 合成した余白を差し引き、ガイド枠内の相対座標に直す
         const shapes = detected.map((qr) =>
-          qr.points.map((point) => ({ x: point.x / decodeSize, y: point.y / decodeSize })),
+          qr.points.map((point) => ({
+            x: (point.x - padding) / decodeSize,
+            y: (point.y - padding) / decodeSize,
+          })),
         );
 
         // 枠内に複数あると、どれを何番目として読んだのか決められない。
@@ -501,6 +523,7 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
       ? 0
       : Math.floor(Math.min(diagnostics.frameWidth, diagnostics.frameHeight) * reticleRatio);
   const decodeSize = toDecodeSize(cropSize);
+  const quietZonePadding = Math.round(decodeSize * QUIET_ZONE_RATIO);
 
   return (
     <div className="flex flex-col gap-3">
@@ -642,6 +665,7 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
               <dd>
                 {cropSize}px を切り出し
                 {cropSize > decodeSize ? ` → ${decodeSize}px に縮小` : "（等倍）"}
+                、余白 {quietZonePadding}px を合成
               </dd>
 
               <dt className="text-muted-foreground">判定時間</dt>
