@@ -139,6 +139,7 @@ async function createZxingDecoder(): Promise<QrDecoder> {
     BarcodeFormat,
     BinaryBitmap,
     DecodeHintType: DecodeHint,
+    GlobalHistogramBinarizer,
     HybridBinarizer,
     MultiFormatReader,
     RGBLuminanceSource,
@@ -152,6 +153,16 @@ async function createZxingDecoder(): Promise<QrDecoder> {
   const reader = new MultiFormatReader();
   reader.setHints(hints);
 
+  /**
+   * 二値化の方式。順に試す。
+   *
+   * `HybridBinarizer` は局所的に閾値を決めるため、照明ムラのある写真に強い。
+   * ただし券面のような光沢紙では反射で局所の分布が崩れて失敗することがあり、
+   * 画像全体で閾値を決める `GlobalHistogramBinarizer` の方が読める場合がある。
+   * どちらが当たるかは券面と照明で変わるため、失敗したら次を試す。
+   */
+  const binarizers = [HybridBinarizer, GlobalHistogramBinarizer];
+
   return {
     kind: "zxing",
     detect(canvas) {
@@ -164,24 +175,26 @@ async function createZxingDecoder(): Promise<QrDecoder> {
         imageData.width,
         imageData.height,
       );
-      const bitmap = new BinaryBitmap(new HybridBinarizer(source));
 
-      try {
-        const result = reader.decode(bitmap);
-        const points = result
-          .getResultPoints()
-          // 見つからなかったパターンが null で入ることがある
-          .filter((point) => point !== null && point !== undefined)
-          .map((point) => ({ x: point.getX(), y: point.getY() }));
+      for (const Binarizer of binarizers) {
+        try {
+          const result = reader.decode(new BinaryBitmap(new Binarizer(source)));
+          const points = result
+            .getResultPoints()
+            // 見つからなかったパターンが null で入ることがある
+            .filter((point) => point !== null && point !== undefined)
+            .map((point) => ({ x: point.getX(), y: point.getY() }));
 
-        return Promise.resolve([{ text: result.getText(), points }]);
-      } catch {
-        // QRが写っていないフレームでは例外が飛ぶ。読み取り中は当たり前に起きるので握りつぶす。
-        // 読み取り内容が例外に含まれる可能性があるため、ログにも出さない（設計原則 2）
-        return Promise.resolve([]);
-      } finally {
-        reader.reset();
+          return Promise.resolve([{ text: result.getText(), points }]);
+        } catch {
+          // QRが写っていないフレームでは例外が飛ぶ。読み取り中は当たり前に起きるので握りつぶす。
+          // 読み取り内容が例外に含まれる可能性があるため、ログにも出さない（設計原則 2）
+        } finally {
+          reader.reset();
+        }
       }
+
+      return Promise.resolve([]);
     },
   };
 }

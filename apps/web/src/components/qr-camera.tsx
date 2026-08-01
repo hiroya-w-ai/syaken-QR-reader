@@ -31,6 +31,24 @@ const RETICLE_PRESETS = [
 
 const DEFAULT_RETICLE_RATIO: number = RETICLE_PRESETS[1].ratio;
 
+/**
+ * 要求する映像解像度。
+ *
+ * 券面のQRは小さく、判定領域に写るモジュールのピクセル数が足りないと読み取れない。
+ * 取得できる端末では 4K を使い、判定領域の実効解像度を稼ぐ。
+ * `ideal` なので、対応していない端末では自動的に落とされる。
+ */
+const REQUESTED_FRAME = { width: 3840, height: 2160 } as const;
+
+/**
+ * デコードに回す画像の一辺の上限（px）。
+ *
+ * 4K から切り出すと 1400px を超えることがあり、`TRY_HARDER` 付きの ZXing には重すぎる。
+ * 一方で小さくしすぎると読めなくなるため、上限を決めて縮小する（拡大はしない。
+ * 引き伸ばしても情報量は増えず、処理だけ重くなるため）。
+ */
+const MAX_DECODE_SIZE = 1280;
+
 /** デコードを試みる間隔（ミリ秒）。毎フレーム回すと発熱するので間引く */
 const DECODE_INTERVAL_MS = 120;
 
@@ -168,6 +186,18 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
   const [zoom, setZoom] = useState<number | null>(null);
   const [isTorchOn, setIsTorchOn] = useState(false);
   const [sightingOutcome, setSightingOutcome] = useState<SightingOutcome | null>(null);
+  const [decodeElapsedMs, setDecodeElapsedMs] = useState<number | null>(null);
+
+  /**
+   * 背面カメラの選択。
+   *
+   * iPhone のメインカメラは最短撮影距離が長く（15 Pro でおよそ 20cm）、
+   * 小さなQRに近づくとピントが合わない。標準のカメラアプリは近接時に超広角カメラへ
+   * 自動で切り替わる（マクロ撮影）が、`getUserMedia` ではこの切り替えが働かない。
+   * そのため、超広角を明示的に選べるようにしている。
+   */
+  const [devices, setDevices] = useState<readonly MediaDeviceInfo[]>([]);
+  const [deviceId, setDeviceId] = useState<string | null>(null);
 
   // 読み取りループは張り替えたくないので、変化する値は ref 経由で参照する
   const onScanRef = useRef(onScan);
@@ -207,10 +237,12 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
         stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
           video: {
-            facingMode: { ideal: "environment" },
-            // 券面のQRは小さいので、取得できるなら高い解像度を要求する
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
+            // 明示的に選ばれていなければ背面カメラを既定にする
+            ...(deviceId === null
+              ? { facingMode: { ideal: "environment" as const } }
+              : { deviceId: { exact: deviceId } }),
+            width: { ideal: REQUESTED_FRAME.width },
+            height: { ideal: REQUESTED_FRAME.height },
           },
         });
       } catch (error) {
@@ -219,6 +251,16 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
           setErrorMessage(toErrorMessage(error));
         }
         return;
+      }
+
+      // ラベル付きのデバイス一覧はカメラ権限が下りて初めて取れる
+      try {
+        const allDevices = await navigator.mediaDevices.enumerateDevices();
+        if (!cancelled) {
+          setDevices(allDevices.filter((device) => device.kind === "videoinput"));
+        }
+      } catch {
+        // 一覧が取れなくても既定のカメラで読み取りは続けられる
       }
 
       const video = videoRef.current;
@@ -272,6 +314,9 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
       let isDecoding = false;
       let sighting: Sighting | null = null;
       let reportedOutcome: SightingOutcome | null = null;
+      // 判定1回あたりの所要時間。毎回 state に入れると重いので、1秒ごとに反映する
+      let lastElapsedMs = 0;
+      let elapsedReportedAt = 0;
 
       /** 検出状態が変わったときだけ再レンダリングする */
       const reportOutcome = (outcome: SightingOutcome | null) => {
@@ -287,20 +332,36 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
         // 映像を正方形コンテナに object-cover で表示しているため、
         // 画面中央のガイド枠は「短辺基準の中央正方形」と一致する
         const ratio = reticleRatioRef.current;
-        const side = Math.floor(Math.min(videoWidth, videoHeight) * ratio);
-        const sourceX = Math.floor((videoWidth - side) / 2);
-        const sourceY = Math.floor((videoHeight - side) / 2);
+        const cropSize = Math.floor(Math.min(videoWidth, videoHeight) * ratio);
+        const sourceX = Math.floor((videoWidth - cropSize) / 2);
+        const sourceY = Math.floor((videoHeight - cropSize) / 2);
 
-        canvas.width = side;
-        canvas.height = side;
-        context.drawImage(video, sourceX, sourceY, side, side, 0, 0, side, side);
+        // 高解像度の端末では切り出しがそのままでは大きすぎるので、上限まで縮小する
+        const decodeSize = Math.min(cropSize, MAX_DECODE_SIZE);
 
+        canvas.width = decodeSize;
+        canvas.height = decodeSize;
+        context.drawImage(
+          video,
+          sourceX,
+          sourceY,
+          cropSize,
+          cropSize,
+          0,
+          0,
+          decodeSize,
+          decodeSize,
+        );
+
+        const detectStartedAt = performance.now();
         const detected = await decoder.detect(canvas);
+        lastElapsedMs = performance.now() - detectStartedAt;
+
         if (detected.length === 0) return;
 
         // 切り出した領域の座標をガイド枠内の相対座標に直す
         const shapes = detected.map((qr) =>
-          qr.points.map((point) => ({ x: point.x / side, y: point.y / side })),
+          qr.points.map((point) => ({ x: point.x / decodeSize, y: point.y / decodeSize })),
         );
 
         // 枠内に複数あると、どれを何番目として読んだのか決められない。
@@ -364,6 +425,11 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
         const now = performance.now();
         draw(now);
 
+        if (lastElapsedMs > 0 && now - elapsedReportedAt > 1000) {
+          elapsedReportedAt = now;
+          setDecodeElapsedMs(Math.round(lastElapsedMs));
+        }
+
         if (isDecoding || now - lastDecodedAt < DECODE_INTERVAL_MS) return;
         lastDecodedAt = now;
         isDecoding = true;
@@ -381,7 +447,17 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
       cancelled = true;
       stop();
     };
-  }, []);
+  }, [deviceId]);
+
+  /** カメラを切り替える。ストリームを張り直すので起動状態に戻す */
+  const handleDeviceChange = (nextDeviceId: string) => {
+    if (nextDeviceId === deviceId) return;
+    setStatus("starting");
+    setDiagnostics(null);
+    setSightingOutcome(null);
+    setIsTorchOn(false);
+    setDeviceId(nextDeviceId);
+  };
 
   const handleZoomChange = (value: number) => {
     setZoom(value);
@@ -407,10 +483,11 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
 
   const reticleInsetPercent = ((1 - reticleRatio) / 2) * 100;
   const zoomRange = diagnostics?.capabilities.zoom ?? null;
-  const decodeSize =
+  const cropSize =
     diagnostics === null
       ? 0
       : Math.floor(Math.min(diagnostics.frameWidth, diagnostics.frameHeight) * reticleRatio);
+  const decodeSize = Math.min(cropSize, MAX_DECODE_SIZE);
 
   return (
     <div className="flex flex-col gap-3">
@@ -495,6 +572,24 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
           )}
         </div>
 
+        {devices.length > 1 && (
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span className="shrink-0">カメラ</span>
+            <select
+              value={deviceId ?? ""}
+              onChange={(event) => handleDeviceChange(event.target.value)}
+              className="min-w-0 flex-1 rounded-md border border-border bg-background p-1.5 text-xs text-foreground outline-none focus-visible:border-ring"
+            >
+              {deviceId === null && <option value="">自動（背面カメラ）</option>}
+              {devices.map((device, index) => (
+                <option key={device.deviceId} value={device.deviceId}>
+                  {device.label === "" ? `カメラ ${index + 1}` : device.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
         {zoomRange !== null && zoom !== null && (
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
             <span className="shrink-0">ズーム</span>
@@ -532,7 +627,13 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
 
               <dt className="text-muted-foreground">判定領域</dt>
               <dd>
-                {decodeSize}×{decodeSize} px
+                {cropSize}px を切り出し
+                {cropSize > decodeSize ? ` → ${decodeSize}px に縮小` : "（等倍）"}
+              </dd>
+
+              <dt className="text-muted-foreground">判定時間</dt>
+              <dd>
+                {decodeElapsedMs === null ? "計測中…" : `${decodeElapsedMs} ms / 回`}
               </dd>
 
               <dt className="text-muted-foreground">ピント制御</dt>
