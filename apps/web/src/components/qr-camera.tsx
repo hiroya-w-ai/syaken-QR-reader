@@ -590,13 +590,19 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
       <div className="mx-auto flex w-full max-w-sm flex-col gap-3">
         <div className="flex items-center gap-2">
           <span className="shrink-0 text-xs text-muted-foreground">読み取り枠</span>
-          <div className="flex gap-1">
+          <div
+            className="flex flex-1 gap-1"
+            role="group"
+            aria-label="読み取り枠の大きさ"
+          >
             {RETICLE_PRESETS.map((preset) => (
               <Button
                 key={preset.label}
                 size="sm"
                 variant={preset.ratio === reticleRatio ? "default" : "outline"}
+                className="flex-1"
                 onClick={() => setReticleRatio(preset.ratio)}
+                aria-pressed={preset.ratio === reticleRatio}
               >
                 {preset.label}
               </Button>
@@ -604,17 +610,27 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
           </div>
           {diagnostics?.capabilities.torch === true && (
             <Button
-              size="sm"
+              size="icon-sm"
               variant={isTorchOn ? "default" : "outline"}
-              className="ml-auto"
               onClick={handleTorchToggle}
               aria-pressed={isTorchOn}
+              aria-label="ライトを切り替える"
             >
               <Flashlight aria-hidden />
-              ライト
             </Button>
           )}
         </div>
+
+        {/*
+          誤検出・複数検出のときは、その場で対処できるように枠サイズの操作の直下に案内を出す。
+          どちらも「隣のQRが視野に入っている」ことが原因なので、対処法は共通。
+        */}
+        {(sightingOutcome === "rejected" || sightingOutcome === "ambiguous") && (
+          <p className="text-xs text-destructive">
+            隣のQRコードが枠に入っている可能性があります。読み取り枠を
+            <strong>「狭い」</strong>にするか、読みたいQRコードにもう少し近づけてください。
+          </p>
+        )}
 
         {devices.length > 1 && (
           <label className="flex items-center gap-2 text-xs text-muted-foreground">

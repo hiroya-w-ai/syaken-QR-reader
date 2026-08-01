@@ -8,8 +8,18 @@
  * クライアント側で直接実行する。カメラ映像も端末外へ出さない。
  */
 
-import { useCallback, useState } from "react";
-import { Camera, ScanLine, ShieldCheck, TriangleAlert, X } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
+import {
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  ImageUp,
+  Loader2,
+  ScanLine,
+  ShieldCheck,
+  TriangleAlert,
+  X,
+} from "lucide-react";
 
 import {
   isShakenQrSegment,
@@ -19,6 +29,7 @@ import {
 } from "@syaken/shaken-parser";
 import { QrCamera, type ScanOutcome } from "@/components/qr-camera";
 import { Button } from "@/components/ui/button";
+import { decodeQrFromImageFile } from "@/lib/decode-image-file";
 
 /**
  * 表示する項目とその日本語名。
@@ -65,6 +76,12 @@ const SAMPLES: ReadonlyArray<{ label: string; segments: string[] }> = [
   },
 ];
 
+/** 写真からの読み取り結果を画面に伝えるメッセージ */
+interface ImageScanMessage {
+  tone: "info" | "error";
+  text: string;
+}
+
 export default function Home() {
   const [segments, setSegments] = useState<readonly string[]>([]);
   const [manualText, setManualText] = useState("");
@@ -72,6 +89,10 @@ export default function Home() {
   const [result, setResult] = useState<ParseResult<ElectronicShakenData> | null>(
     null,
   );
+  const [isDecodingImage, setIsDecodingImage] = useState(false);
+  const [imageMessage, setImageMessage] = useState<ImageScanMessage | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleScan = useCallback(
     (text: string): ScanOutcome => {
@@ -101,9 +122,68 @@ export default function Home() {
     [segments],
   );
 
+  /**
+   * 撮影した写真・画像ファイルから読み取る。
+   *
+   * ライブ映像は解像度・ピント・手ぶれの制約が大きく、券面の小さいQR（特に端のもの）は
+   * 読み取りに苦労することがある。静止画は端末のカメラアプリと同じ高解像度で撮れるため、
+   * ライブで読めないQRの逃げ道になる。
+   */
+  const handleImageFile = async (file: File) => {
+    setIsDecodingImage(true);
+    setImageMessage(null);
+
+    try {
+      const { texts, singleOnly } = await decodeQrFromImageFile(file);
+      const valid = texts.filter(isShakenQrSegment);
+
+      if (valid.length === 0) {
+        setImageMessage({
+          tone: "error",
+          text:
+            texts.length === 0
+              ? "QRコードを検出できませんでした。QRコードが大きく写るように、近づけて撮影してください。"
+              : "車検証のQRコードではありませんでした。券面のQRコードを撮影してください。",
+        });
+        return;
+      }
+
+      const added = valid.filter((text) => !segments.includes(text));
+      if (added.length === 0) {
+        setImageMessage({ tone: "info", text: "すべて読み取り済みのQRコードでした。" });
+        return;
+      }
+
+      // 写真から読み取ったものは末尾に足す。順序が券面と違ってしまった場合は
+      // 一覧の並べ替えで直せる（パーサは券面の並び順を前提にしている）
+      const next = [...segments, ...added];
+      setSegments(next);
+      setImageMessage({
+        tone: "info",
+        text: singleOnly
+          ? `${added.length}件を追加しました。この端末では1枚から1つずつ読み取ります。`
+          : `${added.length}件を追加しました。`,
+      });
+
+      const parsed = parseElectronicShaken(next);
+      if (parsed.success) {
+        setResult(parsed);
+        setIsScanning(false);
+      }
+    } catch (error) {
+      setImageMessage({
+        tone: "error",
+        text: error instanceof Error ? error.message : "画像を読み取れませんでした。",
+      });
+    } finally {
+      setIsDecodingImage(false);
+    }
+  };
+
   const startScanning = () => {
     setSegments([]);
     setResult(null);
+    setImageMessage(null);
     setIsScanning(true);
   };
 
@@ -112,11 +192,44 @@ export default function Home() {
     setResult(null);
   };
 
+  /** 読み取り順を入れ替える。パーサは券面の並び順を前提にしているため、順序を直せる必要がある */
+  const moveSegment = (index: number, delta: number) => {
+    const target = index + delta;
+    const moved = segments[index];
+    const replaced = segments[target];
+    if (moved === undefined || replaced === undefined) return;
+
+    const next = [...segments];
+    next[index] = replaced;
+    next[target] = moved;
+
+    setSegments(next);
+    setResult(null);
+  };
+
   const replaceSegments = (next: readonly string[]) => {
     setIsScanning(false);
     setResult(null);
+    setImageMessage(null);
     setSegments(next);
   };
+
+  /** ライブ映像で読めないQRの逃げ道。読み取り中も押せるようにする */
+  const photoButton = (
+    <Button
+      size="lg"
+      variant="outline"
+      onClick={() => fileInputRef.current?.click()}
+      disabled={isDecodingImage}
+    >
+      {isDecodingImage ? (
+        <Loader2 className="animate-spin" aria-hidden />
+      ) : (
+        <ImageUp aria-hidden />
+      )}
+      写真から読み込む
+    </Button>
+  );
 
   return (
     <main className="mx-auto flex w-full max-w-2xl flex-col gap-8 p-6">
@@ -132,14 +245,37 @@ export default function Home() {
       </header>
 
       <section className="flex flex-col gap-3">
+        {/*
+          撮影・画像選択。`capture` を付けると対応端末ではカメラアプリが直接開く。
+          画像は端末内で処理し、外部へ送信しない（CLAUDE.md 設計原則 2）。
+        */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            // 同じ写真を選び直せるように値を空へ戻す
+            event.target.value = "";
+            if (file !== undefined) void handleImageFile(file);
+          }}
+        />
+
         {isScanning ? (
           <>
             <QrCamera onScan={handleScan} scannedCount={segments.length} />
-            <div>
+            <div className="flex flex-wrap gap-2">
               <Button size="lg" variant="outline" onClick={() => setIsScanning(false)}>
                 読み取りを中止
               </Button>
+              {photoButton}
             </div>
+            <p className="text-xs text-muted-foreground">
+              読み取りにくいQRコードがあれば、そこだけ<strong>写真から読み込む</strong>
+              こともできます。写真の方が高解像度で、ピントも安定します。
+            </p>
           </>
         ) : (
           <div className="flex flex-wrap gap-2">
@@ -147,6 +283,7 @@ export default function Home() {
               <Camera aria-hidden />
               カメラで読み取る
             </Button>
+            {photoButton}
             {SAMPLES.map((sample) => (
               <Button
                 key={sample.label}
@@ -159,21 +296,58 @@ export default function Home() {
             ))}
           </div>
         )}
+
+        {imageMessage !== null && (
+          <p
+            className={
+              imageMessage.tone === "error"
+                ? "text-sm text-destructive"
+                : "text-sm text-muted-foreground"
+            }
+            aria-live="polite"
+          >
+            {imageMessage.text}
+          </p>
+        )}
       </section>
 
       {segments.length > 0 && (
         <section className="flex flex-col gap-3">
-          <h2 className="text-sm font-medium">
-            読み取り済みのQRコード（{segments.length}件）
-          </h2>
+          <div className="flex flex-col gap-1">
+            <h2 className="text-sm font-medium">
+              読み取り済みのQRコード（{segments.length}件）
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              券面の<strong>左から右の順</strong>に並んでいる必要があります。
+              順序が違う場合は ↑↓ で入れ替えてください。
+            </p>
+          </div>
           <ol className="divide-y divide-border rounded-lg border border-border">
             {segments.map((segment, index) => (
               <li
                 key={segment}
-                className="flex items-center gap-2 p-2 pl-3 font-mono text-xs"
+                className="flex items-center gap-1 p-2 pl-3 font-mono text-xs"
               >
                 <span className="shrink-0 text-muted-foreground">{index + 1}.</span>
                 <span className="min-w-0 flex-1 truncate">{segment}</span>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  onClick={() => moveSegment(index, -1)}
+                  disabled={index === 0}
+                  aria-label={`${index + 1}件目を上へ`}
+                >
+                  <ChevronUp aria-hidden />
+                </Button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  onClick={() => moveSegment(index, 1)}
+                  disabled={index === segments.length - 1}
+                  aria-label={`${index + 1}件目を下へ`}
+                >
+                  <ChevronDown aria-hidden />
+                </Button>
                 <Button
                   size="icon-sm"
                   variant="ghost"
