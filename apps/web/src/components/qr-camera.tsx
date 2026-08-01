@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CameraOff, Flashlight, Loader2 } from "lucide-react";
+import { CameraOff, Flashlight, Loader2, TriangleAlert } from "lucide-react";
 
 import {
   applyContinuousFocus,
@@ -30,6 +30,9 @@ const RETICLE_PRESETS = [
 ] as const;
 
 const DEFAULT_RETICLE_RATIO: number = RETICLE_PRESETS[1].ratio;
+
+/** 誤検出・複数検出のときに勧める枠サイズ（隣のQRを視野から外しやすい） */
+const NARROWEST_RETICLE_RATIO: number = RETICLE_PRESETS[0].ratio;
 
 /**
  * 要求する映像解像度。
@@ -533,6 +536,11 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
   const decodeSize = toDecodeSize(cropSize);
   const quietZonePadding = Math.round(decodeSize * QUIET_ZONE_RATIO);
 
+  // 誤検出（赤）・複数検出（橙）は、どちらも「隣のQRが視野に入っている」ことが原因
+  const needsFramingHelp =
+    sightingOutcome === "rejected" || sightingOutcome === "ambiguous";
+  const isNarrowestReticle = reticleRatio === NARROWEST_RETICLE_RATIO;
+
   return (
     <div className="flex flex-col gap-3">
       <div className="relative mx-auto aspect-square w-full max-w-sm overflow-hidden rounded-lg bg-black">
@@ -622,15 +630,38 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
         </div>
 
         {/*
-          誤検出・複数検出のときは、その場で対処できるように枠サイズの操作の直下に案内を出す。
-          どちらも「隣のQRが視野に入っている」ことが原因なので、対処法は共通。
+          誤検出（赤）・複数検出（橙）のときは、その場で対処できるように
+          枠サイズの操作の**直下**に案内を出す。どちらも「隣のQRが視野に入っている」ことが
+          原因なので対処法は共通で、枠を狭めるボタンをこの中に置いて1タップで直せるようにする。
+          案内の高さぶん下の要素がずれないよう、領域は常に確保しておく。
         */}
-        {(sightingOutcome === "rejected" || sightingOutcome === "ambiguous") && (
-          <p className="text-xs text-destructive">
-            隣のQRコードが枠に入っている可能性があります。読み取り枠を
-            <strong>「狭い」</strong>にするか、読みたいQRコードにもう少し近づけてください。
-          </p>
-        )}
+        <div className="min-h-14">
+          {needsFramingHelp && (
+            <div
+              className="flex flex-col gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-2.5"
+              aria-live="polite"
+            >
+              <p className="flex items-start gap-1.5 text-xs text-destructive">
+                <TriangleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
+                <span>
+                  隣のQRコードが読み取り枠に入っている可能性があります。
+                  枠を狭めるか、読みたいQRコードにもう少し近づけてください。
+                </span>
+              </p>
+              {!isNarrowestReticle && (
+                <div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setReticleRatio(NARROWEST_RETICLE_RATIO)}
+                  >
+                    読み取り枠を「狭い」にする
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {devices.length > 1 && (
           <label className="flex items-center gap-2 text-xs text-muted-foreground">

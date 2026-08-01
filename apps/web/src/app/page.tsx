@@ -3,18 +3,25 @@
 /**
  * 電子車検証リーダーの読み取り画面。
  *
+ * このアプリは `@syaken/shaken-parser` の**流用先アプリ向けの参考実装**という位置づけ。
+ * ライブラリ側は「QRの読み取り・パース」までを担い、フォーム・DB連携・業務ロジックは
+ * 呼び出し側アプリの責務とする（CLAUDE.md 設計原則 1）。この画面は、パース結果を
+ * 車両登録フォームへ自動補完するところまでを示すデモになっている。
+ *
  * QRのデコードとパースはすべてブラウザ内で完結させる（CLAUDE.md 設計原則 2）。
  * このページは Server Action / API Route を一切呼ばず、`@syaken/shaken-parser` を
  * クライアント側で直接実行する。カメラ映像も端末外へ出さない。
  */
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Camera,
   ChevronDown,
   ChevronUp,
+  CircleCheck,
   ImageUp,
   Loader2,
+  RotateCcw,
   ScanLine,
   ShieldCheck,
   TriangleAlert,
@@ -28,29 +35,9 @@ import {
   type ParseResult,
 } from "@syaken/shaken-parser";
 import { QrCamera, type ScanOutcome } from "@/components/qr-camera";
+import { VehicleRegistrationForm } from "@/components/vehicle-registration-form";
 import { Button } from "@/components/ui/button";
 import { decodeQrFromImageFile } from "@/lib/decode-image-file";
-
-/**
- * 表示する項目とその日本語名。
- *
- * `ElectronicShakenData` から `rawSegments` を除いた全項目を要求しているので、
- * パーサ側で項目が増減すると、このファイルが型エラーになって気付ける。
- */
-const FIELD_LABELS: Record<
-  Exclude<keyof ElectronicShakenData, "rawSegments">,
-  string
-> = {
-  plateNumber: "自動車登録番号",
-  chassisNumber: "車台番号",
-  model: "型式",
-  engineModel: "原動機の型式",
-  firstRegistrationYearMonth: "初度登録年月",
-  typeSpecificationNumber: "型式指定番号",
-  classificationNumber: "類別区分番号",
-};
-
-const FIELD_KEYS = Object.keys(FIELD_LABELS) as Array<keyof typeof FIELD_LABELS>;
 
 /**
  * 動作確認用のダミーサンプル。
@@ -93,6 +80,18 @@ export default function Home() {
   const [imageMessage, setImageMessage] = useState<ImageScanMessage | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
+
+  /**
+   * パースが通ったら登録フォームまでスクロールする。
+   *
+   * ライブ読み取りでも「写真から読み込む」でも、成功した瞬間に画面がカメラから
+   * フォームへ切り替わる。読み取り済み一覧を挟むため、そのままだと結果が画面外に出る。
+   */
+  useEffect(() => {
+    if (result === null || !result.success) return;
+    resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [result]);
 
   const handleScan = useCallback(
     (text: string): ScanOutcome => {
@@ -238,6 +237,9 @@ export default function Home() {
           <ScanLine className="size-5" aria-hidden />
           電子車検証リーダー
         </h1>
+        <p className="text-sm text-muted-foreground">
+          券面のQRコードを読み取り、車両登録フォームへ自動入力するデモです。
+        </p>
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <ShieldCheck className="size-4 shrink-0" aria-hidden />
           読み取りと解析はすべてこの端末上で行われ、外部へ送信されません。
@@ -377,22 +379,28 @@ export default function Home() {
       )}
 
       {result !== null && result.success && (
-        <section className="flex flex-col gap-3">
-          <h2 className="text-sm font-medium">読み取り結果</h2>
-          <dl className="divide-y divide-border rounded-lg border border-border">
-            {FIELD_KEYS.map((key) => (
-              <div
-                key={key}
-                className="flex flex-col gap-1 p-3 sm:flex-row sm:items-baseline sm:gap-4"
-              >
-                <dt className="shrink-0 text-sm text-muted-foreground sm:w-40">
-                  {FIELD_LABELS[key]}
-                </dt>
-                <dd className="font-mono text-sm break-all">{result.data[key]}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
+        <div ref={resultRef} className="flex flex-col gap-4 scroll-mt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="flex items-center gap-2 text-sm font-medium text-green-600 dark:text-green-500">
+              <CircleCheck className="size-4 shrink-0" aria-hidden />
+              読み取りが完了しました
+            </p>
+            <Button size="sm" variant="ghost" onClick={startScanning}>
+              <RotateCcw aria-hidden />
+              別の車検証を読み取る
+            </Button>
+          </div>
+
+          {/*
+            車検証が変わったらフォームの入力状態を作り直す。
+            車台番号は車両ごとに一意なので、key に使えば別の車を読み直したときに
+            前の車の手入力が残らない。
+          */}
+          <VehicleRegistrationForm
+            key={result.data.chassisNumber}
+            data={result.data}
+          />
+        </div>
       )}
 
       {result !== null && !result.success && (
