@@ -232,6 +232,36 @@ export function normalizeQrSegments(input: string | readonly string[]): string[]
   return segments.map((segment) => segment.trim()).filter((segment) => segment.length > 0);
 }
 
+/** 制御文字（改行・タブを含む）。券面QRのテキストには現れない */
+const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F]/;
+
+/**
+ * 読み取った文字列が、券面QRのセグメントとして妥当かどうかを判定する。
+ *
+ * 券面のQRは横一列に密接して並んでいるため、読み取り時に隣のQRが視野へ入り込む。
+ * デコーダが複数のQRの位置検出パターンを誤って組み合わせると、**実在しないQRを
+ * 「検出」し、誤り訂正をすり抜けた無意味な文字列を返すことがある**（実機で確認）。
+ * これをそのまま読み取り済みへ積むと、パースが黙って失敗する。
+ *
+ * 判定は次の2点のみで行う。券面QRの形式に踏み込みすぎると、未検証の車種
+ * （輸入車・旧車など）を誤って弾く恐れがあるため、確実に言えることだけを見る。
+ *
+ * - 項目の区切り文字（`/`）を含むこと。券面QRは必ず複数の項目に分かれている
+ * - 制御文字を含まないこと
+ *
+ * @param text デコード済みのQRテキスト
+ * @returns 券面QRのセグメントとして妥当なら `true`
+ */
+export function isShakenQrSegment(text: string): boolean {
+  const trimmed = text.trim();
+
+  return (
+    trimmed.length > 0 &&
+    trimmed.includes(FIELD_SEPARATOR) &&
+    !CONTROL_CHARACTERS.test(trimmed)
+  );
+}
+
 /**
  * 電子車検証の券面QRコードのテキストをパースして {@link ElectronicShakenData} を返す。
  *

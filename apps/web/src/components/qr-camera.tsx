@@ -72,8 +72,14 @@ const SAME_CODE_COOLDOWN_MS = 1500;
 /** 検出マーカーを表示し続ける時間（ミリ秒）。見失うとこの時間でフェードアウトする */
 const SIGHTING_TTL_MS = 400;
 
-/** 読み取り結果。呼び出し側が既読判定をした結果を受け取り、表示に反映する */
-export type ScanOutcome = "accepted" | "duplicate";
+/**
+ * 読み取り結果。呼び出し側の判定を受け取り、表示に反映する。
+ *
+ * `rejected` は「デコードはできたが、車検証のQRではなかった」場合。
+ * 券面のQRは横一列に密接して並んでおり、隣のQRが視野へ入り込むと、デコーダが
+ * 複数のQRの位置検出パターンを誤って組み合わせて**実在しないQRを検出する**ことがある。
+ */
+export type ScanOutcome = "accepted" | "duplicate" | "rejected";
 
 /** 画面に出す検出状態 */
 type SightingOutcome = ScanOutcome | "ambiguous";
@@ -81,12 +87,14 @@ type SightingOutcome = ScanOutcome | "ambiguous";
 const OUTCOME_COLORS: Record<SightingOutcome, string> = {
   accepted: "#22c55e",
   duplicate: "#38bdf8",
+  rejected: "#ef4444",
   ambiguous: "#f59e0b",
 };
 
 const OUTCOME_MESSAGES: Record<SightingOutcome, string> = {
   accepted: "読み取りました",
   duplicate: "読み取り済みのQRコードです",
+  rejected: "車検証のQRコードではありません。1つだけ枠に入れてください",
   ambiguous: "枠の中にQRコードが複数あります。1つだけ入れてください",
 };
 

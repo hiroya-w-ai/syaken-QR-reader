@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  isShakenQrSegment,
   normalizeQrSegments,
   parseElectronicShaken,
   validateElectronicShakenData,
@@ -402,6 +403,42 @@ describe('異常系', () => {
       expect(() => parseElectronicShaken(input)).not.toThrow();
       expect(parseElectronicShaken(input).success).toBe(false);
     }
+  });
+});
+
+/* -------------------------------------------------------------------- */
+/*  読み取った文字列が券面QRのものかどうかの判定                        */
+/* -------------------------------------------------------------------- */
+
+describe('isShakenQrSegment', () => {
+  /**
+   * 券面のQRは横一列に密接して並んでいるため、読み取り時に隣のQRが視野へ入り込む。
+   * デコーダが複数のQRの位置検出パターンを誤って組み合わせると、実在しないQRを
+   * 「検出」し、誤り訂正をすり抜けた無意味な文字列を返すことがある（実機で確認）。
+   *
+   * そのまま読み取り済みへ積むとパースが黙って失敗するため、
+   * 券面QRの形式に合わないものはここで退ける。
+   */
+  it.each(
+    SAMPLES.flatMap(({ label, segments }) =>
+      segments.map((segment, index) => ({ label, position: index + 1, segment })),
+    ),
+  )('$label の $position 番目のセグメントを受け付ける', ({ segment }) => {
+    expect(isShakenQrSegment(segment)).toBe(true);
+  });
+
+  it.each([
+    { label: '空文字', text: '' },
+    { label: '空白のみ', text: '   ' },
+    { label: 'フィールド区切り(/)を含まない', text: 'ABC123XYZ' },
+    { label: '誤検出でありがちな短い英数字列', text: 'R7T' },
+    { label: '制御文字を含む', text: `2/AB${String.fromCharCode(1)}CD/1` },
+  ])('$label は券面QRではないと判定する', ({ text }) => {
+    expect(isShakenQrSegment(text)).toBe(false);
+  });
+
+  it('前後に空白があっても判定に影響しない', () => {
+    expect(isShakenQrSegment('  2/沖縄  ５０６れ１２３４  ')).toBe(true);
   });
 });
 

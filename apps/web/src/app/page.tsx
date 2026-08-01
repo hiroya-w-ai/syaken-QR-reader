@@ -12,6 +12,7 @@ import { useCallback, useState } from "react";
 import { Camera, ScanLine, ShieldCheck, TriangleAlert, X } from "lucide-react";
 
 import {
+  isShakenQrSegment,
   parseElectronicShaken,
   type ElectronicShakenData,
   type ParseResult,
@@ -74,6 +75,12 @@ export default function Home() {
 
   const handleScan = useCallback(
     (text: string): ScanOutcome => {
+      // 券面のQRは横一列に密接して並んでおり、隣のQRが視野へ入り込むと、
+      // デコーダが複数のQRの位置検出パターンを誤って組み合わせて実在しないQRを
+      // 「検出」することがある。そのまま積むとパースが黙って失敗するため、
+      // 券面QRの形式に合わないものはここで退ける（判定はパーサ側の責務）。
+      if (!isShakenQrSegment(text)) return "rejected";
+
       // 同じQRを読み直しても増えないようにする。
       // 券面の並び順が読み取り順になるため、順序はそのまま保持する。
       // 既読かどうかはカメラ側の表示（色・メッセージ）に反映される。
