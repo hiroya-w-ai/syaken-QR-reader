@@ -7,14 +7,111 @@ import type { DecodeHintType } from "@zxing/library";
  * デコード済みの文字列しか受け取らない（CLAUDE.md 設計原則 1）。
  * デコードは端末内で完結し、画像・映像を外部へ送信しない（設計原則 2）。
  */
-export interface QrDecoder {
-  /**
-   * 画像1枚からQRコードを1つ読み取る。
-   *
-   * @returns 読み取れた文字列。QRが見つからない場合は `null`
-   */
-  decode(imageData: ImageData): string | null;
+
+/** デコード対象画像の座標系（px, 左上原点）における位置 */
+export interface Point {
+  x: number;
+  y: number;
 }
+
+/** 検出したQRコード1件 */
+export interface DetectedQr {
+  /** デコードした文字列 */
+  text: string;
+  /**
+   * 検出位置を示す点。デコード対象として渡した画像の座標系。
+   *
+   * BarcodeDetector は4隅（時計回り）を返す。ZXing が返すのは QR の位置検出パターン
+   * （左下・左上・右上、アライメントパターンがあれば4点目）で、四角形の頂点ではない。
+   * どちらも「どこを捉えたか」を描くには十分なので、点列としてまとめて扱う。
+   */
+  points: readonly Point[];
+}
+
+/** どの実装でデコードしているか。診断表示に使う */
+export type QrDecoderKind = "barcode-detector" | "zxing";
+
+export interface QrDecoder {
+  readonly kind: QrDecoderKind;
+  /**
+   * 画像1枚からQRコードを読み取る。
+   *
+   * @returns 検出できたQR。見つからなければ空配列。ZXing は常に最大1件
+   */
+  detect(canvas: HTMLCanvasElement): Promise<readonly DetectedQr[]>;
+}
+
+/* -------------------------------------------------------------------------- */
+/* BarcodeDetector（ネイティブ実装）                                          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * `BarcodeDetector` の型定義。
+ *
+ * TypeScript の標準ライブラリにはまだ含まれていないため最小限を自前で持つ。
+ * Android Chrome では利用できるが、iOS Safari には無い。
+ */
+interface DetectedBarcode {
+  rawValue: string;
+  cornerPoints: readonly Point[];
+}
+
+interface BarcodeDetectorInstance {
+  detect(source: CanvasImageSource): Promise<readonly DetectedBarcode[]>;
+}
+
+interface BarcodeDetectorConstructor {
+  new (options?: { formats?: readonly string[] }): BarcodeDetectorInstance;
+  getSupportedFormats(): Promise<readonly string[]>;
+}
+
+function getBarcodeDetectorConstructor(): BarcodeDetectorConstructor | null {
+  const candidate = (globalThis as { BarcodeDetector?: BarcodeDetectorConstructor })
+    .BarcodeDetector;
+
+  return typeof candidate === "function" ? candidate : null;
+}
+
+/**
+ * ネイティブの BarcodeDetector が使えるならそれを返す。
+ *
+ * ZXing より認識が強く、1フレームから複数のQRを位置つきで検出できる。
+ * 実装があっても QR に対応しているとは限らないため `getSupportedFormats()` で確認する。
+ */
+async function createNativeDecoder(): Promise<QrDecoder | null> {
+  const BarcodeDetector = getBarcodeDetectorConstructor();
+  if (BarcodeDetector === null) return null;
+
+  try {
+    const formats = await BarcodeDetector.getSupportedFormats();
+    if (!formats.includes("qr_code")) return null;
+
+    const detector = new BarcodeDetector({ formats: ["qr_code"] });
+
+    return {
+      kind: "barcode-detector",
+      async detect(canvas) {
+        try {
+          const barcodes = await detector.detect(canvas);
+          return barcodes.map((barcode) => ({
+            text: barcode.rawValue,
+            points: barcode.cornerPoints,
+          }));
+        } catch {
+          // 検出できないフレームで例外を投げる実装があるため握りつぶす。
+          // 読み取り内容が例外に含まれる可能性があるのでログにも出さない（設計原則 2）
+          return [];
+        }
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* ZXing（フォールバック）                                                     */
+/* -------------------------------------------------------------------------- */
 
 /**
  * ImageData（RGBA）から ZXing に渡す輝度バッファを作る。
@@ -22,8 +119,8 @@ export interface QrDecoder {
  * 緑を重視した安価な計算式で、ZXing の `RGBLuminanceSource` が内部で使っているものと同じ。
  */
 function toLuminances(imageData: ImageData): Uint8ClampedArray {
-  const { data, width, height } = imageData;
-  const luminances = new Uint8ClampedArray(width * height);
+  const { data } = imageData;
+  const luminances = new Uint8ClampedArray(imageData.width * imageData.height);
 
   for (let pixel = 0, offset = 0; pixel < luminances.length; pixel += 1, offset += 4) {
     luminances[pixel] = (data[offset] + 2 * data[offset + 1] + data[offset + 2]) / 4;
@@ -33,11 +130,11 @@ function toLuminances(imageData: ImageData): Uint8ClampedArray {
 }
 
 /**
- * QRデコーダを生成する。
+ * ZXing によるデコーダ。
  *
- * ZXing は初期表示に必要ないうえ小さくないので、カメラ起動時に動的 import する。
+ * pure JS のため WASM の配信が不要で、iOS Safari を含めどの環境でも1つのコード経路で動く。
  */
-export async function createQrDecoder(): Promise<QrDecoder> {
+async function createZxingDecoder(): Promise<QrDecoder> {
   const {
     BarcodeFormat,
     BinaryBitmap,
@@ -56,7 +153,12 @@ export async function createQrDecoder(): Promise<QrDecoder> {
   reader.setHints(hints);
 
   return {
-    decode(imageData: ImageData): string | null {
+    kind: "zxing",
+    detect(canvas) {
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      if (context === null) return Promise.resolve([]);
+
+      const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
       const source = new RGBLuminanceSource(
         toLuminances(imageData),
         imageData.width,
@@ -65,14 +167,31 @@ export async function createQrDecoder(): Promise<QrDecoder> {
       const bitmap = new BinaryBitmap(new HybridBinarizer(source));
 
       try {
-        return reader.decodeWithState(bitmap).getText();
+        const result = reader.decode(bitmap);
+        const points = result
+          .getResultPoints()
+          // 見つからなかったパターンが null で入ることがある
+          .filter((point) => point !== null && point !== undefined)
+          .map((point) => ({ x: point.getX(), y: point.getY() }));
+
+        return Promise.resolve([{ text: result.getText(), points }]);
       } catch {
         // QRが写っていないフレームでは例外が飛ぶ。読み取り中は当たり前に起きるので握りつぶす。
-        // 読み取り内容が例外に含まれる可能性があるため、ログにも出さない（設計原則 2）。
-        return null;
+        // 読み取り内容が例外に含まれる可能性があるため、ログにも出さない（設計原則 2）
+        return Promise.resolve([]);
       } finally {
         reader.reset();
       }
     },
   };
+}
+
+/**
+ * QRデコーダを生成する。
+ *
+ * ネイティブの BarcodeDetector が使えるならそちらを優先し、無ければ ZXing に落とす。
+ * ZXing は初期表示に必要ないうえ小さくないので、その場合だけ動的 import する。
+ */
+export async function createQrDecoder(): Promise<QrDecoder> {
+  return (await createNativeDecoder()) ?? (await createZxingDecoder());
 }

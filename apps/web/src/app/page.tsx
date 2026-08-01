@@ -16,7 +16,7 @@ import {
   type ElectronicShakenData,
   type ParseResult,
 } from "@syaken/shaken-parser";
-import { QrCamera } from "@/components/qr-camera";
+import { QrCamera, type ScanOutcome } from "@/components/qr-camera";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -73,10 +73,11 @@ export default function Home() {
   );
 
   const handleScan = useCallback(
-    (text: string) => {
+    (text: string): ScanOutcome => {
       // 同じQRを読み直しても増えないようにする。
       // 券面の並び順が読み取り順になるため、順序はそのまま保持する。
-      if (segments.includes(text)) return;
+      // 既読かどうかはカメラ側の表示（色・メッセージ）に反映される。
+      if (segments.includes(text)) return "duplicate";
 
       const next = [...segments, text];
       setSegments(next);
@@ -87,6 +88,8 @@ export default function Home() {
         setResult(parsed);
         setIsScanning(false);
       }
+
+      return "accepted";
     },
     [segments],
   );
@@ -124,7 +127,7 @@ export default function Home() {
       <section className="flex flex-col gap-3">
         {isScanning ? (
           <>
-            <QrCamera onScan={handleScan} />
+            <QrCamera onScan={handleScan} scannedCount={segments.length} />
             <div>
               <Button size="lg" variant="outline" onClick={() => setIsScanning(false)}>
                 読み取りを中止
