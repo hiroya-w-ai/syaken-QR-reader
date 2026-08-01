@@ -1,0 +1,21 @@
+node_modules/
+dist/
+.next/
+out/
+build/
+coverage/
+
+.env
+.env.local
+.env*.local
+
+# next dev --experimental-https が生成する自己署名証明書と秘密鍵
+certificates/
+
+*.tsbuildinfo
+.eslintcache
+
+.DS_Store
+*.log
+npm-debug.log*
+pnpm-debug.log*

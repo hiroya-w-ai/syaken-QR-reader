@@ -1,0 +1,316 @@
+import {
+  electronicShakenDataSchema,
+  type ElectronicShakenData,
+  type ParseError,
+  type ParseErrorCode,
+  type ParseResult,
+} from './types';
+
+export {
+  PARSE_ERROR_CODES,
+  chassisNumberSchema,
+  classificationNumberSchema,
+  electronicShakenDataSchema,
+  engineModelSchema,
+  isoYearMonthSchema,
+  modelSchema,
+  parseErrorCodeSchema,
+  plateNumberSchema,
+  typeSpecificationNumberSchema,
+} from './types';
+
+export type {
+  ChassisNumber,
+  ClassificationNumber,
+  ElectronicShakenData,
+  EngineModel,
+  IsoYearMonth,
+  Model,
+  ParseError,
+  ParseErrorCode,
+  ParseResult,
+  PlateNumber,
+  TypeSpecificationNumber,
+} from './types';
+
+/* -------------------------------------------------------------------------- */
+/*  券面QRのレイアウト                                                        */
+/* -------------------------------------------------------------------------- */
+
+/** 項目の区切り文字 */
+const FIELD_SEPARATOR = '/';
+
+/**
+ * 券面QRの構造。
+ *
+ * 券面には複数のQRコードが印字され、レコードは **ブロック** に分かれている。
+ * 各ブロックの先頭にはヘッダがあり、ヘッダを取り除いた後の項目位置は
+ * 登録車・軽自動車で共通になっている。
+ *
+ * 登録車ではブロックがQRをまたいで分割されており、例えば型式 `6AA-MXPK11` は
+ * あるQRの末尾 `6AA` と次のQRの先頭 `-MXPK11` に割れて入っている。そのため
+ * **全セグメントを区切り文字なしで連結してから** `/` で分割する。
+ * （軽自動車はQR1つがブロック1つに対応しており、値が途中で切れない。）
+ *
+ * ```text
+ * 登録車:   2 / <車両情報ブロック 18項目> [2] / <登録情報ブロック 5項目>
+ * 軽自動車: K / 32 / <車両情報ブロック 18項目>  K / 22 / <登録情報ブロック 5項目>
+ *           ~~~~~~ ヘッダ2項目                 連結するとここで項目が1つ融合する
+ * ```
+ *
+ * 連結すると後続ブロックのヘッダが直前の項目とくっついて壊れるため、
+ * **先頭ブロックは前から、登録情報ブロックは後ろから**数えて取り出す。
+ *
+ * @remarks
+ * この構造は実機の券面QRサンプル3台分（登録車2台・軽自動車1台）から確認したもので、
+ * 公式仕様書による裏付けはまだ取れていない。読み取れる車種を増やしながら
+ * 検証すること（未確認の論点は `PROGRESS.md` に記載）。
+ */
+
+/** 軽自動車のブロックはこの値で始まる */
+const KEI_VEHICLE_MARKER = 'K';
+
+/** ブロックヘッダのフィールド数。登録車は `2` の1つ、軽自動車は `K` + ブロック番号の2つ */
+const BLOCK_HEADER_LENGTH = {
+  registered: 1,
+  kei: 2,
+} as const;
+
+/** 車両情報ブロック（レコード先頭）の、ヘッダを除いた本体内での位置 */
+const VEHICLE_BLOCK_INDEX = {
+  /** 型式指定番号(5桁) + 類別区分番号(4桁) を結合した9桁のコード。例: `201860007` */
+  typeAndClassificationCode: 1,
+  /** 初度登録年月（西暦下2桁 + 月）。例: `2308` */
+  firstRegistrationYearMonth: 3,
+  /** 型式。例: `6AA-MXPK11` */
+  model: 4,
+} as const;
+
+/** 車両情報ブロックの本体フィールド数（サンプル3台とも18個） */
+const VEHICLE_BLOCK_BODY_LENGTH = 18;
+
+/** 登録情報ブロック（レコード末尾）の本体フィールド数 */
+const REGISTRATION_BLOCK_LENGTH = 5;
+
+/** 登録情報ブロックの、ヘッダを除いた本体内での位置 */
+const REGISTRATION_BLOCK_INDEX = {
+  /** 自動車登録番号／車両番号。例: `沖縄  ５０６れ１２３４` */
+  plateNumber: 0,
+  /** 車台番号。例: `MXPK11-0000001` */
+  chassisNumber: 2,
+  /** 原動機の型式。例: `M15A-1NM` */
+  engineModel: 3,
+} as const;
+
+/** 値が入っていない項目のプレースホルダ（`-` に空白が続く形で符号化されている） */
+const PLACEHOLDER_PATTERN = /^-+$/;
+
+/** 型式指定番号(5桁) + 類別区分番号(4桁) の9桁コード */
+const TYPE_AND_CLASSIFICATION_PATTERN = /^(\d{5})(\d{4})$/;
+
+/** 西暦下2桁 + 月（`YYMM`） */
+const YEAR_MONTH_PATTERN = /^(\d{2})(\d{2})$/;
+
+/**
+ * 西暦下2桁を4桁に補うときの境界。
+ * この値以上なら 19xx 年、未満なら 20xx 年として解釈する（1950〜2049年をカバー）。
+ */
+const CENTURY_PIVOT = 50;
+
+/** 自動車登録番号（運輸支局名・分類番号・ひらがな・一連指定番号） */
+const PLATE_NUMBER_PATTERN = /^([^\s\d]+)\s*([0-9A-Z]{1,3})\s*([ぁ-んァ-ヶ])\s*(\d{1,4})$/u;
+
+/* -------------------------------------------------------------------------- */
+/*  内部ヘルパー                                                              */
+/* -------------------------------------------------------------------------- */
+
+function failure<T>(
+  code: ParseErrorCode,
+  message: string,
+  issues?: readonly string[],
+): ParseResult<T> {
+  const error: ParseError = issues === undefined ? { code, message } : { code, message, issues };
+  return { success: false, error };
+}
+
+function success<T>(data: T): ParseResult<T> {
+  return { success: true, data };
+}
+
+/**
+ * 指定位置のフィールドを取り出す。前後の空白を落とし、
+ * プレースホルダ（`-`）は「値なし」として空文字に倒す。
+ */
+function readField(fields: readonly string[], index: number): string {
+  const value = (fields[index] ?? '').trim();
+  return PLACEHOLDER_PATTERN.test(value) ? '' : value;
+}
+
+/**
+ * 9桁のコードを型式指定番号（先頭5桁）と類別区分番号（後半4桁）に分解する。
+ *
+ * 例: `201860007` → 型式指定番号 `20186` / 類別区分番号 `0007`
+ *
+ * 類別区分番号は先頭の 0 に意味があるため、数値ではなく文字列のまま保持する。
+ * 桁数が想定と異なる場合は分解せず元の値を返し、スキーマ検証で
+ * `INVALID_FIELD` として報告させる。
+ */
+function splitTypeAndClassificationCode(value: string): {
+  typeSpecificationNumber: string;
+  classificationNumber: string;
+} {
+  const matched = TYPE_AND_CLASSIFICATION_PATTERN.exec(value);
+  if (matched === null) {
+    return { typeSpecificationNumber: value, classificationNumber: value };
+  }
+  return {
+    typeSpecificationNumber: matched[1] ?? '',
+    classificationNumber: matched[2] ?? '',
+  };
+}
+
+/**
+ * 券面QRの `YYMM`（西暦下2桁 + 月）を ISO 8601 の年月に変換する。
+ *
+ * 例: `2308` → `2023-08`
+ *
+ * 同じレコードに含まれる交付年月日が `230704`（2023年7月4日）であることから、
+ * 日付は和暦ではなく西暦下2桁で符号化されていると判断している。
+ * 変換できない場合は元の値を返し、スキーマ検証で `INVALID_FIELD` として報告させる。
+ */
+function toIsoYearMonth(value: string): string {
+  const matched = YEAR_MONTH_PATTERN.exec(value);
+  if (matched === null) {
+    return value;
+  }
+
+  const year = Number(matched[1]);
+  const month = Number(matched[2]);
+  if (month < 1 || month > 12) {
+    return value;
+  }
+
+  const fullYear = year >= CENTURY_PIVOT ? 1900 + year : 2000 + year;
+  return `${fullYear}-${String(month).padStart(2, '0')}`;
+}
+
+/**
+ * 自動車登録番号を表示用に正規化する。
+ *
+ * 例: `沖縄  ５０６れ１２３４` → `沖縄 506 れ 1234`
+ *
+ * 全角英数字を半角に寄せ（NFKC）、「運輸支局名 分類番号 ひらがな 一連指定番号」を
+ * 半角スペース区切りに整える。想定外の並び（外交官ナンバーなど）は分解せず、
+ * 連続する空白を1つに詰めただけの文字列を返す。
+ */
+function normalizePlateNumber(value: string): string {
+  const normalized = value.normalize('NFKC').replace(/\s+/gu, ' ').trim();
+
+  const matched = PLATE_NUMBER_PATTERN.exec(normalized);
+  if (matched === null) {
+    return normalized;
+  }
+
+  return [matched[1], matched[2], matched[3], matched[4]].join(' ');
+}
+
+/* -------------------------------------------------------------------------- */
+/*  公開API                                                                   */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 読み取ったQRテキストを、パースに渡せる形（空要素を除いた文字列配列）に正規化する。
+ *
+ * 券面には複数のQRコードが印字されるため、UI側は読み取れたものを順に配列で渡す。
+ * 単一の文字列を渡した場合も1要素の配列として扱う。
+ *
+ * @param input デコード済みのQRテキスト。文字列単体、または配列。
+ * @returns 前後の空白を除去し、空文字を除いた文字列配列
+ */
+export function normalizeQrSegments(input: string | readonly string[]): string[] {
+  const segments = typeof input === 'string' ? [input] : input;
+  return segments.map((segment) => segment.trim()).filter((segment) => segment.length > 0);
+}
+
+/**
+ * 電子車検証の券面QRコードのテキストをパースして {@link ElectronicShakenData} を返す。
+ *
+ * 例外は投げず、失敗時も {@link ParseResult} の失敗系で返す（CLAUDE.md 設計原則 3）。
+ * ブラウザAPI・DOMには一切依存しないため、Web／React Native／Node のいずれからも呼べる。
+ *
+ * 券面の複数QRは**読み取った順に並べて渡すこと**。1レコードがQRをまたいで分割されて
+ * いるため、順序が変わると正しく分解できない。
+ *
+ * @param input デコード済みのQRテキスト。文字列単体、または券面の複数QRを順に並べた配列。
+ */
+export function parseElectronicShaken(
+  input: string | readonly string[],
+): ParseResult<ElectronicShakenData> {
+  const rawSegments = normalizeQrSegments(input);
+
+  if (rawSegments.length === 0) {
+    return failure('EMPTY_INPUT', 'QRコードのテキストが空です。読み取り直してください。');
+  }
+
+  const fields = rawSegments.join('').split(FIELD_SEPARATOR);
+
+  const headerLength =
+    fields[0] === KEI_VEHICLE_MARKER
+      ? BLOCK_HEADER_LENGTH.kei
+      : BLOCK_HEADER_LENGTH.registered;
+
+  if (fields.length < headerLength + VEHICLE_BLOCK_BODY_LENGTH + REGISTRATION_BLOCK_LENGTH) {
+    return failure(
+      'UNSUPPORTED_FORMAT',
+      '電子車検証の券面QRとして解釈できません。券面のQRコードをすべて読み取ってください。',
+    );
+  }
+
+  // 先頭ブロックはヘッダの後ろから、登録情報ブロックはレコードの末尾から数える。
+  // 連結によって壊れるのはブロックの継ぎ目だけなので、両端から見れば影響を受けない。
+  const vehicleBlock = fields.slice(headerLength);
+  const registrationBlock = fields.slice(-REGISTRATION_BLOCK_LENGTH);
+
+  const { typeSpecificationNumber, classificationNumber } = splitTypeAndClassificationCode(
+    readField(vehicleBlock, VEHICLE_BLOCK_INDEX.typeAndClassificationCode),
+  );
+
+  return validateElectronicShakenData({
+    plateNumber: normalizePlateNumber(
+      readField(registrationBlock, REGISTRATION_BLOCK_INDEX.plateNumber),
+    ),
+    chassisNumber: readField(registrationBlock, REGISTRATION_BLOCK_INDEX.chassisNumber),
+    engineModel: readField(registrationBlock, REGISTRATION_BLOCK_INDEX.engineModel),
+    model: readField(vehicleBlock, VEHICLE_BLOCK_INDEX.model),
+    firstRegistrationYearMonth: toIsoYearMonth(
+      readField(vehicleBlock, VEHICLE_BLOCK_INDEX.firstRegistrationYearMonth),
+    ),
+    typeSpecificationNumber,
+    classificationNumber,
+    rawSegments,
+  });
+}
+
+/**
+ * 任意の値が {@link ElectronicShakenData} として妥当かを Zod で検証する。
+ *
+ * パース結果の最終チェックのほか、永続化した車検証データを読み戻すときの
+ * 境界チェックにも使う。
+ *
+ * @param value 検証対象の値
+ */
+export function validateElectronicShakenData(
+  value: unknown,
+): ParseResult<ElectronicShakenData> {
+  const result = electronicShakenDataSchema.safeParse(value);
+
+  if (!result.success) {
+    const issues = result.error.issues.map((issue) => {
+      const path = issue.path.map((key) => String(key)).join('.');
+      return path.length > 0 ? `${path}: ${issue.message}` : issue.message;
+    });
+    return failure('INVALID_FIELD', '車検証データの形式が不正です。', issues);
+  }
+
+  return success(result.data);
+}

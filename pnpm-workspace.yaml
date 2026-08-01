@@ -1,0 +1,10 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+
+# pnpm 10 はデフォルトで依存パッケージのビルドスクリプトを実行しない。
+# ネイティブバイナリを必要とするものだけを明示的に許可する。
+onlyBuiltDependencies:
+  - esbuild
+  - sharp
+  - unrs-resolver
