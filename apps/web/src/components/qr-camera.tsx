@@ -34,18 +34,19 @@ const DEFAULT_RETICLE_RATIO: number = RETICLE_PRESETS[1].ratio;
 /**
  * 要求する映像解像度。
  *
- * 券面のQRは小さく、判定領域に写るモジュールのピクセル数が足りないと読み取れない。
- * 取得できる端末では 4K を使い、判定領域の実効解像度を稼ぐ。
- * `ideal` なので、対応していない端末では自動的に落とされる。
+ * 一度 4K（3840×2160）を要求したが、実機で**読み取り精度が落ちた**ため戻した。
+ * 判定領域の実効解像度は上がるものの、切り出しが 1400px を超えて処理が重くなり、
+ * 上限に収めるための縮小が QR を劣化させていた（{@link MAX_DECODE_SIZE} 参照）。
  */
-const REQUESTED_FRAME = { width: 3840, height: 2160 } as const;
+const REQUESTED_FRAME = { width: 1920, height: 1080 } as const;
 
 /**
- * デコードに回す画像の一辺の上限（px）。
+ * デコードに回す画像の一辺の上限（px）。これを超える場合だけ縮小する。
  *
- * 4K から切り出すと 1400px を超えることがあり、`TRY_HARDER` 付きの ZXing には重すぎる。
- * 一方で小さくしすぎると読めなくなるため、上限を決めて縮小する（拡大はしない。
- * 引き伸ばしても情報量は増えず、処理だけ重くなるため）。
+ * 縮小は必ず整数分の1（1/2, 1/4, …）で行う。QRは白黒が細かく交互する高周波パターンで、
+ * 半端な倍率で縮小するとモジュールの境界が不規則にボケ、干渉縞（エイリアシング）が出る。
+ * 二値化にとって最悪の入力になり、実機で精度が落ちることを確認した。
+ * 通常の解像度では切り出しがこの値を下回るため、**等倍のまま**デコードされる。
  */
 const MAX_DECODE_SIZE = 1280;
 
@@ -128,6 +129,18 @@ const DECODER_LABELS: Record<QrDecoderKind, string> = {
   "barcode-detector": "ネイティブ（BarcodeDetector）",
   zxing: "ZXing（JavaScript）",
 };
+
+/**
+ * 切り出しサイズから、デコードに使う一辺を決める。
+ *
+ * 上限を超えるときだけ整数分の1に落とす。半端な倍率でリサンプリングすると
+ * QRのモジュールが潰れるため、縮小率は 1/2, 1/4, … に限る。
+ */
+function toDecodeSize(cropSize: number): number {
+  let size = cropSize;
+  while (size > MAX_DECODE_SIZE) size = Math.floor(size / 2);
+  return size;
+}
 
 /** 検出した点列を、ガイド枠に重ねて描く */
 function drawSighting(
@@ -336,8 +349,8 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
         const sourceX = Math.floor((videoWidth - cropSize) / 2);
         const sourceY = Math.floor((videoHeight - cropSize) / 2);
 
-        // 高解像度の端末では切り出しがそのままでは大きすぎるので、上限まで縮小する
-        const decodeSize = Math.min(cropSize, MAX_DECODE_SIZE);
+        // 通常は等倍。上限を超える解像度の端末でだけ整数分の1に落とす
+        const decodeSize = toDecodeSize(cropSize);
 
         canvas.width = decodeSize;
         canvas.height = decodeSize;
@@ -487,7 +500,7 @@ export function QrCamera({ onScan, scannedCount }: QrCameraProps) {
     diagnostics === null
       ? 0
       : Math.floor(Math.min(diagnostics.frameWidth, diagnostics.frameHeight) * reticleRatio);
-  const decodeSize = Math.min(cropSize, MAX_DECODE_SIZE);
+  const decodeSize = toDecodeSize(cropSize);
 
   return (
     <div className="flex flex-col gap-3">

@@ -154,14 +154,17 @@ async function createZxingDecoder(): Promise<QrDecoder> {
   reader.setHints(hints);
 
   /**
-   * 二値化の方式。順に試す。
+   * 二値化の方式。フレームごとに交互に使う。
    *
    * `HybridBinarizer` は局所的に閾値を決めるため、照明ムラのある写真に強い。
    * ただし券面のような光沢紙では反射で局所の分布が崩れて失敗することがあり、
    * 画像全体で閾値を決める `GlobalHistogramBinarizer` の方が読める場合がある。
-   * どちらが当たるかは券面と照明で変わるため、失敗したら次を試す。
+   *
+   * 1回の呼び出しで両方試すと判定時間が倍になり、手持ちで揺れている間の試行回数が
+   * その分だけ減る。読み取りは毎秒何度も走るので、交互に当てる方が総合的に有利。
    */
   const binarizers = [HybridBinarizer, GlobalHistogramBinarizer];
+  let binarizerIndex = 0;
 
   return {
     kind: "zxing",
@@ -176,25 +179,25 @@ async function createZxingDecoder(): Promise<QrDecoder> {
         imageData.height,
       );
 
-      for (const Binarizer of binarizers) {
-        try {
-          const result = reader.decode(new BinaryBitmap(new Binarizer(source)));
-          const points = result
-            .getResultPoints()
-            // 見つからなかったパターンが null で入ることがある
-            .filter((point) => point !== null && point !== undefined)
-            .map((point) => ({ x: point.getX(), y: point.getY() }));
+      const Binarizer = binarizers[binarizerIndex];
+      binarizerIndex = (binarizerIndex + 1) % binarizers.length;
 
-          return Promise.resolve([{ text: result.getText(), points }]);
-        } catch {
-          // QRが写っていないフレームでは例外が飛ぶ。読み取り中は当たり前に起きるので握りつぶす。
-          // 読み取り内容が例外に含まれる可能性があるため、ログにも出さない（設計原則 2）
-        } finally {
-          reader.reset();
-        }
+      try {
+        const result = reader.decode(new BinaryBitmap(new Binarizer(source)));
+        const points = result
+          .getResultPoints()
+          // 見つからなかったパターンが null で入ることがある
+          .filter((point) => point !== null && point !== undefined)
+          .map((point) => ({ x: point.getX(), y: point.getY() }));
+
+        return Promise.resolve([{ text: result.getText(), points }]);
+      } catch {
+        // QRが写っていないフレームでは例外が飛ぶ。読み取り中は当たり前に起きるので握りつぶす。
+        // 読み取り内容が例外に含まれる可能性があるため、ログにも出さない（設計原則 2）
+        return Promise.resolve([]);
+      } finally {
+        reader.reset();
       }
-
-      return Promise.resolve([]);
     },
   };
 }
