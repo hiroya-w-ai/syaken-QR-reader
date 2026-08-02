@@ -1,0 +1,89 @@
+import type { ElectronicShakenData } from "@syaken/shaken-parser";
+
+/**
+ * 読み取った車検証データを、呼び出し側（業務システム）へ引き渡すための形。
+ *
+ * このアプリの役割は **QRの読み取りから引き渡しまで**で、車両登録フォームの構築や
+ * DBへの保存は引き渡し先の責務とする。ここで定義する形が**外部との契約**になる。
+ *
+ * 引き渡しは端末内、または明示的に設定された送信先に対してのみ行う。
+ * パースのためにサーバーへ送ることはしない（CLAUDE.md 設計原則 2）。
+ */
+
+/**
+ * ペイロードの構造バージョン。
+ *
+ * 券面QRから取れる項目が増減したときに上げる。複数の業務システムから使われると、
+ * すべてを同時に更新することはできないため、**受け取り側がバージョンで分岐できる**
+ * 必要がある。項目の追加だけなら受け側は無視できるので、破壊的変更のときに上げる。
+ */
+export const HANDOFF_SCHEMA_VERSION = 1;
+
+/** どの経路で読み取ったか。引き渡し先での監査・不具合調査に使う */
+export type HandoffSource = "camera" | "photo" | "manual";
+
+/**
+ * 引き渡す車両情報。
+ *
+ * `ElectronicShakenData` から `rawSegments` を除いたもの。
+ * 生のQRテキストは個人情報を含み、登録に必要な値はパース済みの項目で足りるため
+ * **引き渡さない**（CLAUDE.md 設計原則 2）。
+ * `Omit` で導出しているので、パーサ側の項目が増減するとここも自動で追従する。
+ */
+export type HandoffVehicle = Omit<ElectronicShakenData, "rawSegments">;
+
+export interface ShakenHandoffPayload {
+  readonly schemaVersion: number;
+  readonly vehicle: HandoffVehicle;
+  readonly meta: {
+    /** 読み取りに使った経路。複数の経路を混ぜた場合は複数入る */
+    readonly sources: readonly HandoffSource[];
+  };
+}
+
+/** パース結果から、引き渡し用のペイロードを組み立てる */
+export function buildHandoffPayload(
+  data: ElectronicShakenData,
+  sources: readonly HandoffSource[],
+): ShakenHandoffPayload {
+  return {
+    schemaVersion: HANDOFF_SCHEMA_VERSION,
+    vehicle: {
+      plateNumber: data.plateNumber,
+      chassisNumber: data.chassisNumber,
+      model: data.model,
+      engineModel: data.engineModel,
+      firstRegistrationYearMonth: data.firstRegistrationYearMonth,
+      typeSpecificationNumber: data.typeSpecificationNumber,
+      classificationNumber: data.classificationNumber,
+    },
+    meta: { sources },
+  };
+}
+
+/**
+ * 引き渡しの実装を差し替えるための境界。
+ *
+ * 業務システムごとに引き渡し方が変わるため、**この型の関数を1つ差し替えれば済む**
+ * ようにしてある。想定している方式は以下の3つ。
+ *
+ * 1. **同一アプリ内の画面遷移**（最も安全）
+ *    `sessionStorage` に置いて遷移し、遷移先で読んだら即削除する。
+ *    ネットワークを一切通らない。
+ *
+ * 2. **別オリジンの業務システムへ POST**
+ *    HTMLフォームの `method="post"` で送る。**GET（URLクエリ）は使わない** —
+ *    車台番号・登録番号がサーバーのアクセスログ・Referer ヘッダ・ブラウザ履歴に
+ *    残ってしまう（CLAUDE.md 設計原則 2）。
+ *
+ * 3. **iframe 埋め込み + `postMessage`**
+ *    業務システムのスタックを問わずに組み込める。実装時は次を必ず守ること。
+ *    - `postMessage` の `targetOrigin` に**具体的なオリジンを指定**する（`"*"` 禁止）
+ *    - 親から受け取るメッセージは `event.origin` を**許可リストで検証**してから扱う
+ *    - 埋め込み元を CSP の `frame-ancestors` で制限する。無制限だと、
+ *      悪意あるサイトがこの画面を埋め込んで車検証データを取得できてしまう
+ *    - 親側の `<iframe>` に `allow="camera"` が必要（無いとカメラ権限が下りない）
+ */
+export type HandoffTransport = (
+  payload: ShakenHandoffPayload,
+) => void | Promise<void>;

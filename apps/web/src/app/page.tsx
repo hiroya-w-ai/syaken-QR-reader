@@ -3,10 +3,10 @@
 /**
  * 電子車検証リーダーの読み取り画面。
  *
- * このアプリは `@syaken/shaken-parser` の**流用先アプリ向けの参考実装**という位置づけ。
- * ライブラリ側は「QRの読み取り・パース」までを担い、フォーム・DB連携・業務ロジックは
- * 呼び出し側アプリの責務とする（CLAUDE.md 設計原則 1）。この画面は、パース結果を
- * 車両登録フォームへ自動補完するところまでを示すデモになっている。
+ * このアプリの役割は **QR情報の取得から引き渡しまで**に限る。
+ * 車両登録フォームの構築・DB連携・業務ロジックは、引き渡し先の業務システムの責務とする
+ * （CLAUDE.md 設計原則 1）。複数の業務システムから使い回せるようにするため、
+ * 引き渡しの実装は `lib/handoff.ts` の1箇所に隔離してある。
  *
  * QRのデコードとパースはすべてブラウザ内で完結させる（CLAUDE.md 設計原則 2）。
  * このページは Server Action / API Route を一切呼ばず、`@syaken/shaken-parser` を
@@ -36,12 +36,13 @@ import {
   type ParseResult,
 } from "@syaken/shaken-parser";
 import { QrCamera, type ScanOutcome } from "@/components/qr-camera";
-import { VehicleRegistrationForm } from "@/components/vehicle-registration-form";
+import { ScanResultPanel } from "@/components/scan-result-panel";
 import { Button } from "@/components/ui/button";
 import {
   decodeQrFromImageFile,
   type ImageScanDiagnostics,
 } from "@/lib/decode-image-file";
+import type { HandoffSource } from "@/lib/handoff";
 
 /**
  * 動作確認用のダミーサンプル。
@@ -158,6 +159,15 @@ export default function Home() {
   const [imageMessage, setImageMessage] = useState<ImageScanMessage | null>(null);
   const [imageDiagnostics, setImageDiagnostics] =
     useState<ImageScanDiagnostics | null>(null);
+  /**
+   * どの経路で読み取ったか。引き渡し先での監査・不具合調査に使うため、
+   * 読み取りのたびに記録して送信データの `meta.sources` に載せる。
+   */
+  const [sources, setSources] = useState<readonly HandoffSource[]>([]);
+
+  const addSource = (source: HandoffSource) => {
+    setSources((prev) => (prev.includes(source) ? prev : [...prev, source]));
+  };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
@@ -188,6 +198,7 @@ export default function Home() {
 
       const next = [...segments, text];
       setSegments(next);
+      addSource("camera");
 
       // 1つ読み取るたびにパースを試し、全項目そろった時点で自動的に読み取りを終える
       const parsed = parseElectronicShaken(next);
@@ -240,6 +251,7 @@ export default function Home() {
       // 一覧の並べ替えで直せる（パーサは券面の並び順を前提にしている）
       const next = [...segments, ...added];
       setSegments(next);
+      addSource("photo");
       setImageMessage({
         tone: "info",
         text: singleOnly
@@ -267,6 +279,7 @@ export default function Home() {
     setResult(null);
     setImageMessage(null);
     setImageDiagnostics(null);
+    setSources([]);
     setIsScanning(true);
   };
 
@@ -295,6 +308,8 @@ export default function Home() {
     setResult(null);
     setImageMessage(null);
     setImageDiagnostics(null);
+    // サンプル・手入力から差し替えた場合はカメラ経由ではない
+    setSources(["manual"]);
     setSegments(next);
   };
 
@@ -323,7 +338,7 @@ export default function Home() {
           電子車検証リーダー
         </h1>
         <p className="text-sm text-muted-foreground">
-          券面のQRコードを読み取り、車両登録フォームへ自動入力するデモです。
+          券面のQRコードを読み取り、車両情報を業務システムへ引き渡します。
         </p>
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <ShieldCheck className="size-4 shrink-0" aria-hidden />
@@ -500,14 +515,10 @@ export default function Home() {
           </div>
 
           {/*
-            車検証が変わったらフォームの入力状態を作り直す。
-            車台番号は車両ごとに一意なので、key に使えば別の車を読み直したときに
-            前の車の手入力が残らない。
+            引き渡し先（業務システム）が未設定のため、送信データを表示するデモ動作になる。
+            組み込む際は `onHandoff` に実装を差し込む（lib/handoff.ts を参照）。
           */}
-          <VehicleRegistrationForm
-            key={result.data.chassisNumber}
-            data={result.data}
-          />
+          <ScanResultPanel data={result.data} sources={sources} />
         </div>
       )}
 
