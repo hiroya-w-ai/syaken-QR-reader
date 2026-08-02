@@ -574,6 +574,17 @@ export default function Home() {
         </section>
       )}
 
+      {/* 埋め込まれているときは、その中でさらに埋め込みデモへ入れても意味がない */}
+      {!isEmbedded && (
+        <p className="text-xs text-muted-foreground">
+          業務システムへの組み込み方は{" "}
+          <a href="/embed-demo" className="underline underline-offset-2">
+            組み込みデモ（受け取り側）
+          </a>{" "}
+          で確認できます。
+        </p>
+      )}
+
       <details className="rounded-lg border border-border p-3">
         <summary className="cursor-pointer text-sm font-medium">
           QRテキストを手入力する（開発用）

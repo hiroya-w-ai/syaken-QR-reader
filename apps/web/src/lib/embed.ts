@@ -56,17 +56,24 @@ export type ParentToReaderMessage = {
  * 埋め込みを許可する親のオリジン。
  *
  * `NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS` にカンマ区切りで設定する。
- * **未設定なら埋め込み連携を行わない**（安全側に倒す）。`next.config.ts` の
- * `frame-ancestors` も同じ変数を見ており、そちらは `'none'` になる。
+ * `next.config.ts` の `frame-ancestors` も同じ変数を見ており、片方だけ設定した
+ * 噛み合わない状態を作れないようにしている。
+ *
+ * 自分自身のオリジンは常に含める。組み込みの参考実装（`/embed-demo`）が
+ * 自分自身を埋め込んで動作を確認できるようにするためで、同一オリジンなので
+ * 攻撃者がそこに置くことはできない。
  */
 export function getAllowedParentOrigins(): readonly string[] {
   // NEXT_PUBLIC_ 変数はビルド時に埋め込まれるため、静的に参照する必要がある
   const raw = process.env.NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS ?? "";
 
-  return raw
+  const configured = raw
     .split(",")
     .map((origin) => origin.trim())
     .filter((origin) => origin.length > 0);
+
+  if (typeof window === "undefined") return configured;
+  return [window.location.origin, ...configured];
 }
 
 /** 親から届いたメッセージが、扱ってよい形かを判定する */
@@ -141,7 +148,6 @@ export function useEmbedHandoff(): EmbedHandoff {
 
   useEffect(() => {
     if (!isEmbedded) return;
-    if (getAllowedParentOrigins().length === 0) return;
 
     window.addEventListener("message", handleMessage);
 

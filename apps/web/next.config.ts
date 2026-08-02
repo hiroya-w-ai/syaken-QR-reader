@@ -14,12 +14,15 @@ const allowedParentOrigins = (process.env.NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS ?? 
 /**
  * 誰がこの画面を `<iframe>` に埋め込めるか。
  *
- * **未設定なら `'none'`（埋め込み禁止）**。この画面は車検証を読み取らせるものなので、
- * 埋め込み元を制限しないと、悪意あるサイトが利用者に読み取らせて
- * 車検証データを取得できてしまう（CLAUDE.md 設計原則 2）。
+ * この画面は車検証を読み取らせるものなので、埋め込み元を制限しないと、
+ * 悪意あるサイトが利用者に読み取らせて車検証データを取得できてしまう
+ * （CLAUDE.md 設計原則 2）。**未設定なら自分自身からの埋め込みだけ**を許す。
+ *
+ * `'self'` を常に含めているのは、組み込みの参考実装（`/embed-demo`）が
+ * 自分自身を埋め込んで動作を確認できるようにするため。同一オリジンなので
+ * 攻撃者がここに置くことはできず、安全性は下がらない。
  */
-const frameAncestors =
-  allowedParentOrigins.length === 0 ? "'none'" : allowedParentOrigins.join(" ");
+const frameAncestors = ["'self'", ...allowedParentOrigins].join(" ");
 
 const nextConfig: NextConfig = {
   /**
