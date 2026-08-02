@@ -105,6 +105,7 @@ export function ScanResultPanel({
 
     try {
       await onHandoff(payload);
+      toast.success("送信しました");
     } catch {
       // 失敗理由に読み取り内容が含まれる可能性があるため、そのままは出さない（設計原則 2）
       toast.error("送信できませんでした", {

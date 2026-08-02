@@ -21,6 +21,7 @@ import {
   CircleCheck,
   FileText,
   ImageUp,
+  Link2,
   Loader2,
   RotateCcw,
   ScanLine,
@@ -42,6 +43,7 @@ import {
   decodeQrFromImageFile,
   type ImageScanDiagnostics,
 } from "@/lib/decode-image-file";
+import { useEmbedHandoff } from "@/lib/embed";
 import type { HandoffSource } from "@/lib/handoff";
 
 /**
@@ -168,6 +170,15 @@ export default function Home() {
   const addSource = (source: HandoffSource) => {
     setSources((prev) => (prev.includes(source) ? prev : [...prev, source]));
   };
+
+  /**
+   * 業務システムへの引き渡し。
+   *
+   * `<iframe>` に埋め込まれ、親とのハンドシェイクが成立していれば `postMessage` で渡す。
+   * 単体で開いている場合は `send` が `undefined` になり、送信データを画面に
+   * 表示するだけのデモ動作になる。
+   */
+  const { isEmbedded, parentOrigin, send } = useEmbedHandoff();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
@@ -344,6 +355,23 @@ export default function Home() {
           <ShieldCheck className="size-4 shrink-0" aria-hidden />
           読み取りと解析はすべてこの端末上で行われ、外部へ送信されません。
         </p>
+
+        {/*
+          埋め込み時の接続状態。許可リスト（NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS）に
+          載っていない相手からは受け付けないため、設定漏れをここで気付けるようにする。
+        */}
+        {isEmbedded && parentOrigin !== null && (
+          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Link2 className="size-3.5 shrink-0" aria-hidden />
+            送信先: <code className="font-mono">{parentOrigin}</code>
+          </p>
+        )}
+        {isEmbedded && parentOrigin === null && (
+          <p className="flex items-center gap-2 text-xs text-destructive">
+            <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
+            埋め込み元との接続が確立していません。読み取りはできますが、送信できません。
+          </p>
+        )}
       </header>
 
       {/*
@@ -518,7 +546,11 @@ export default function Home() {
             引き渡し先（業務システム）が未設定のため、送信データを表示するデモ動作になる。
             組み込む際は `onHandoff` に実装を差し込む（lib/handoff.ts を参照）。
           */}
-          <ScanResultPanel data={result.data} sources={sources} />
+          <ScanResultPanel
+            data={result.data}
+            sources={sources}
+            onHandoff={send}
+          />
         </div>
       )}
 
