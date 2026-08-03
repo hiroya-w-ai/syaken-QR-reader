@@ -16,8 +16,13 @@ import type { ElectronicShakenData } from "@syaken/shaken-parser";
  * 券面QRから取れる項目が増減したときに上げる。複数の業務システムから使われると、
  * すべてを同時に更新することはできないため、**受け取り側がバージョンで分岐できる**
  * 必要がある。項目の追加だけなら受け側は無視できるので、破壊的変更のときに上げる。
+ *
+ * - `1`: 初版
+ * - `2`: `vehicleCategory` / `registrationStatus` を追加。あわせて
+ *   **`plateNumber` が空文字になりうる**ようになった（抹消済み車両にはナンバーが無い）。
+ *   「必ず値がある」と仮定していた受け取り側は壊れるため、追加だけだがバージョンを上げる
  */
-export const HANDOFF_SCHEMA_VERSION = 1;
+export const HANDOFF_SCHEMA_VERSION = 2;
 
 /** どの経路で読み取ったか。引き渡し先での監査・不具合調査に使う */
 export type HandoffSource = "camera" | "photo" | "manual";
@@ -49,6 +54,8 @@ export function buildHandoffPayload(
   return {
     schemaVersion: HANDOFF_SCHEMA_VERSION,
     vehicle: {
+      vehicleCategory: data.vehicleCategory,
+      registrationStatus: data.registrationStatus,
       plateNumber: data.plateNumber,
       chassisNumber: data.chassisNumber,
       model: data.model,

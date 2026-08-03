@@ -40,6 +40,8 @@ const SAMPLE_2023: Sample = {
     '/1/MXPK11-0000001/M15A-1NM/1',
   ],
   expected: {
+    vehicleCategory: 'registered',
+    registrationStatus: 'active',
     plateNumber: '沖縄 506 れ 1234',
     chassisNumber: 'MXPK11-0000001',
     engineModel: 'M15A-1NM',
@@ -67,6 +69,8 @@ const SAMPLE_2011: Sample = {
     '８/1/GP3-0000002/LEA-MF6/1',
   ],
   expected: {
+    vehicleCategory: 'registered',
+    registrationStatus: 'active',
     plateNumber: '沖縄 508 れ 5678',
     chassisNumber: 'GP3-0000002',
     engineModel: 'LEA-MF6',
@@ -93,6 +97,8 @@ const SAMPLE_KEI_2019: Sample = {
     'K/22/沖縄　　５８Ａわ７８９０/1/JF3-0000003/S07B/1',
   ],
   expected: {
+    vehicleCategory: 'light',
+    registrationStatus: 'active',
     plateNumber: '沖縄 58A わ 7890',
     chassisNumber: 'JF3-0000003',
     engineModel: 'S07B',
@@ -117,6 +123,8 @@ const SAMPLE_KEI_2024: Sample = {
     'K/22/沖縄　　４８０わ３４５６/1/S700V-0000004/KF/1',
   ],
   expected: {
+    vehicleCategory: 'light',
+    registrationStatus: 'active',
     plateNumber: '沖縄 480 わ 3456',
     chassisNumber: 'S700V-0000004',
     engineModel: 'KF',
@@ -129,15 +137,24 @@ const SAMPLE_KEI_2024: Sample = {
 
 const SAMPLES = [SAMPLE_2023, SAMPLE_2011, SAMPLE_KEI_2019, SAMPLE_KEI_2024];
 
-/** {@link SAMPLE_2023} の一部を差し替えた入力を作る（異常系テスト用） */
-function withReplacement(target: string, replacement: string): string[] {
-  const replaced = SAMPLE_2023.segments.map((segment) =>
+/** 任意のサンプルの一部を差し替えた入力を作る（異常系・モックデータ用） */
+function withReplacementIn(
+  sample: Sample,
+  target: string,
+  replacement: string,
+): string[] {
+  const replaced = sample.segments.map((segment) =>
     segment.replace(target, replacement),
   );
-  if (replaced.join('') === SAMPLE_2023.segments.join('')) {
+  if (replaced.join('') === sample.segments.join('')) {
     throw new Error(`テストの前提が壊れています: "${target}" が見つかりません`);
   }
   return replaced;
+}
+
+/** {@link SAMPLE_2023} の一部を差し替えた入力を作る（異常系テスト用） */
+function withReplacement(target: string, replacement: string): string[] {
+  return withReplacementIn(SAMPLE_2023, target, replacement);
 }
 
 /** パースに成功することを前提に、結果のデータを取り出す */
@@ -282,6 +299,81 @@ describe('車両区分ごとのブロックヘッダ', () => {
 
     expect(data.model).toBe('6BA-JF3');
     expect(data.chassisNumber).toBe('JF3-0000003');
+  });
+});
+
+/* -------------------------------------------------------------------- */
+/*  車検証の種類（車両区分 × 登録状態）                                 */
+/* -------------------------------------------------------------------- */
+
+describe('車検証の種類の判別', () => {
+  it.each([
+    { label: '2023年の登録車', sample: SAMPLE_2023, category: 'registered' },
+    { label: '2011年の登録車', sample: SAMPLE_2011, category: 'registered' },
+    { label: '2019年の軽自動車', sample: SAMPLE_KEI_2019, category: 'light' },
+    { label: '2024年の軽自動車', sample: SAMPLE_KEI_2024, category: 'light' },
+  ])('$label の車両区分を $category と判定する', ({ sample, category }) => {
+    expect(parseOrFail(sample.segments).vehicleCategory).toBe(category);
+  });
+
+  it.each(SAMPLES)('$label: ナンバーがあるので active と判定する', ({ segments }) => {
+    expect(parseOrFail(segments).registrationStatus).toBe('active');
+  });
+});
+
+/**
+ * 抹消済み車両（登録識別情報等通知書 / 自動車検査証返納証明書）。
+ *
+ * **実機サンプルは未入手**（マイルストーン #9 / #10）。「自動車登録番号の項目が
+ * プレースホルダで埋められる」という**仮説**に基づくモックデータで、判定ロジックだけを検証する。
+ * 実物が手に入ったら、このモックを実データ由来のフィクスチャに置き換えること。
+ */
+describe('抹消済み車両（モックデータ・実機サンプル未入手）', () => {
+  /** 値が無い項目のプレースホルダ。券面QRでは `-` に空白が続く形で符号化されている */
+  const PLACEHOLDER = '-';
+
+  const deregisteredRegistered = () =>
+    withReplacementIn(SAMPLE_2023, '沖縄  ５０６れ１２３４', PLACEHOLDER);
+
+  const deregisteredLight = () =>
+    withReplacementIn(SAMPLE_KEI_2024, '沖縄　　４８０わ３４５６', PLACEHOLDER);
+
+  it('登録車: ナンバーがプレースホルダなら「登録車 / 抹消」と判定する', () => {
+    const data = parseOrFail(deregisteredRegistered());
+
+    expect(data.vehicleCategory).toBe('registered');
+    expect(data.registrationStatus).toBe('deregistered');
+    expect(data.plateNumber).toBe('');
+  });
+
+  it('軽自動車: ナンバーがプレースホルダなら「軽自動車 / 抹消」と判定する', () => {
+    const data = parseOrFail(deregisteredLight());
+
+    expect(data.vehicleCategory).toBe('light');
+    expect(data.registrationStatus).toBe('deregistered');
+    expect(data.plateNumber).toBe('');
+  });
+
+  it('抹消済みでも、ナンバー以外の項目は通常どおり取り出せる', () => {
+    const data = parseOrFail(deregisteredRegistered());
+
+    expect(data.chassisNumber).toBe(SAMPLE_2023.expected.chassisNumber);
+    expect(data.model).toBe(SAMPLE_2023.expected.model);
+    expect(data.engineModel).toBe(SAMPLE_2023.expected.engineModel);
+    expect(data.typeSpecificationNumber).toBe(SAMPLE_2023.expected.typeSpecificationNumber);
+  });
+
+  it('ナンバーが空でプレースホルダでもない場合は、抹消と見なさず INVALID_FIELD で失敗する', () => {
+    // 読み取りに失敗して値が落ちただけの場合を「抹消済み」と取り違えると、
+    // ナンバーの無い車両情報のまま登録されてしまう。両者は区別しなければならない
+    const result = parseElectronicShaken(
+      withReplacementIn(SAMPLE_2023, '沖縄  ５０６れ１２３４', ''),
+    );
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.code).toBe('INVALID_FIELD');
+    expect(result.error.issues?.some((issue) => issue.includes('plateNumber'))).toBe(true);
   });
 });
 

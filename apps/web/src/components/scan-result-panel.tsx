@@ -15,7 +15,11 @@ import { useState } from "react";
 import { ClipboardCopy, ScanLine, Send } from "lucide-react";
 import { toast } from "sonner";
 
-import type { ElectronicShakenData } from "@syaken/shaken-parser";
+import type {
+  ElectronicShakenData,
+  RegistrationStatus,
+  VehicleCategory,
+} from "@syaken/shaken-parser";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,8 +37,25 @@ import {
   type ShakenHandoffPayload,
 } from "@/lib/handoff";
 
-/** 券面QRから読み取れる項目のキー */
-type QrFieldKey = Exclude<keyof ElectronicShakenData, "rawSegments">;
+/**
+ * 一覧に値として並べる項目のキー。
+ *
+ * 車両区分・登録状態は「車検証の種類」としてバッジで示すため、ここからは外す。
+ */
+type QrFieldKey = Exclude<
+  keyof ElectronicShakenData,
+  "rawSegments" | "vehicleCategory" | "registrationStatus"
+>;
+
+const VEHICLE_CATEGORY_LABELS: Record<VehicleCategory, string> = {
+  registered: "登録車",
+  light: "軽自動車",
+};
+
+const REGISTRATION_STATUS_LABELS: Record<RegistrationStatus, string> = {
+  active: "ナンバーあり",
+  deregistered: "抹消",
+};
 
 interface FieldDefinition {
   /** 画面に出す日本語の項目名 */
@@ -132,22 +153,45 @@ export function ScanResultPanel({
     <section className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-medium">読み取り結果</h2>
-        <Badge variant="secondary">
-          <ScanLine data-icon="inline-start" aria-hidden />
-          QRから読み取り
-        </Badge>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* 車検証の種類。券面QRの構造から判定したもので、利用者が選ぶものではない */}
+          <Badge
+            variant={
+              data.registrationStatus === "deregistered" ? "destructive" : "secondary"
+            }
+          >
+            {VEHICLE_CATEGORY_LABELS[data.vehicleCategory]} /{" "}
+            {REGISTRATION_STATUS_LABELS[data.registrationStatus]}
+          </Badge>
+          <Badge variant="secondary">
+            <ScanLine data-icon="inline-start" aria-hidden />
+            QRから読み取り
+          </Badge>
+        </div>
       </div>
 
       <dl className="divide-y divide-border rounded-lg border border-border">
         {QR_FIELD_KEYS.map((key) => {
           const field = QR_FIELDS[key];
+          const value = data[key];
+          // 抹消済みの車両にはナンバーが無い。空欄のままだと読み取り漏れと区別が付かない
+          const isMissingPlate =
+            key === "plateNumber" && data.registrationStatus === "deregistered";
 
           return (
             <div key={key} className="flex flex-col gap-1 p-3">
               <dt className="text-xs text-muted-foreground">{field.label}</dt>
-              <dd className="font-mono text-sm break-all">{data[key]}</dd>
-              {field.hint !== undefined && (
-                <p className="text-xs text-muted-foreground">{field.hint}</p>
+              <dd className="font-mono text-sm break-all">
+                {value.length === 0 ? "—" : value}
+              </dd>
+              {isMissingPlate ? (
+                <p className="text-xs text-muted-foreground">
+                  抹消済みのため、ナンバーはありません
+                </p>
+              ) : (
+                field.hint !== undefined && (
+                  <p className="text-xs text-muted-foreground">{field.hint}</p>
+                )
               )}
             </div>
           );

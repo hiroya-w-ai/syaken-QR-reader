@@ -4,10 +4,14 @@ import {
   type ParseError,
   type ParseErrorCode,
   type ParseResult,
+  type RegistrationStatus,
+  type VehicleCategory,
 } from './types';
 
 export {
   PARSE_ERROR_CODES,
+  REGISTRATION_STATUSES,
+  VEHICLE_CATEGORIES,
   chassisNumberSchema,
   classificationNumberSchema,
   electronicShakenDataSchema,
@@ -16,7 +20,9 @@ export {
   modelSchema,
   parseErrorCodeSchema,
   plateNumberSchema,
+  registrationStatusSchema,
   typeSpecificationNumberSchema,
+  vehicleCategorySchema,
 } from './types';
 
 export type {
@@ -30,7 +36,9 @@ export type {
   ParseErrorCode,
   ParseResult,
   PlateNumber,
+  RegistrationStatus,
   TypeSpecificationNumber,
+  VehicleCategory,
 } from './types';
 
 /* -------------------------------------------------------------------------- */
@@ -138,12 +146,41 @@ function success<T>(data: T): ParseResult<T> {
 }
 
 /**
+ * 指定位置のフィールドを、前後の空白だけ落として取り出す。
+ *
+ * プレースホルダ（`-`）をそのまま返すため、「値が無い」ことと
+ * 「そもそもフィールドが空」であることを区別できる。
+ */
+function readRawField(fields: readonly string[], index: number): string {
+  return (fields[index] ?? '').trim();
+}
+
+/**
  * 指定位置のフィールドを取り出す。前後の空白を落とし、
  * プレースホルダ（`-`）は「値なし」として空文字に倒す。
  */
 function readField(fields: readonly string[], index: number): string {
-  const value = (fields[index] ?? '').trim();
+  const value = readRawField(fields, index);
   return PLACEHOLDER_PATTERN.test(value) ? '' : value;
+}
+
+/**
+ * 登録状態（ナンバーあり / 抹消済み）を判定する。
+ *
+ * 抹消登録を受けた車両の書類（登録識別情報等通知書 / 自動車検査証返納証明書）には
+ * ナンバーが無く、券面QRでは**プレースホルダで埋められている**という前提で判定する。
+ *
+ * 判定に使うのは「プレースホルダであること」であって、「空であること」ではない。
+ * 読み取りに失敗して値が落ちただけの場合を抹消済みと取り違えると、ナンバーの無い
+ * 車両情報のまま登録されてしまうため、両者は区別しなければならない。
+ * フィールドが空のケースはスキーマ検証で `INVALID_FIELD` として弾かれる。
+ *
+ * @remarks
+ * 抹消済み車両の実機サンプルはまだ入手できておらず、**この判定基準は仮説**である
+ * （`PROGRESS.md` の未解決の課題を参照）。実物が手に入り次第、検証すること。
+ */
+function detectRegistrationStatus(rawPlateNumber: string): RegistrationStatus {
+  return PLACEHOLDER_PATTERN.test(rawPlateNumber) ? 'deregistered' : 'active';
 }
 
 /**
@@ -284,10 +321,13 @@ export function parseElectronicShaken(
 
   const fields = rawSegments.join('').split(FIELD_SEPARATOR);
 
-  const headerLength =
-    fields[0] === KEI_VEHICLE_MARKER
-      ? BLOCK_HEADER_LENGTH.kei
-      : BLOCK_HEADER_LENGTH.registered;
+  // ブロックヘッダの形が車両区分で異なる（登録車は `2` の1項目、
+  // 軽自動車は `K` + ブロック番号の2項目）。ヘッダ長の決定と車両区分の判定は同じ根拠による
+  const isKeiVehicle = fields[0] === KEI_VEHICLE_MARKER;
+  const vehicleCategory: VehicleCategory = isKeiVehicle ? 'light' : 'registered';
+  const headerLength = isKeiVehicle
+    ? BLOCK_HEADER_LENGTH.kei
+    : BLOCK_HEADER_LENGTH.registered;
 
   if (fields.length < headerLength + VEHICLE_BLOCK_BODY_LENGTH + REGISTRATION_BLOCK_LENGTH) {
     return failure(
@@ -305,7 +345,15 @@ export function parseElectronicShaken(
     readField(vehicleBlock, VEHICLE_BLOCK_INDEX.typeAndClassificationCode),
   );
 
+  // 抹消済みかどうかはプレースホルダの有無で決まるため、値に倒す前の生の文字列を見る
+  const rawPlateNumber = readRawField(
+    registrationBlock,
+    REGISTRATION_BLOCK_INDEX.plateNumber,
+  );
+
   return validateElectronicShakenData({
+    vehicleCategory,
+    registrationStatus: detectRegistrationStatus(rawPlateNumber),
     plateNumber: normalizePlateNumber(
       readField(registrationBlock, REGISTRATION_BLOCK_INDEX.plateNumber),
     ),
