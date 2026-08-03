@@ -135,7 +135,50 @@ const SAMPLE_KEI_2024: Sample = {
   },
 };
 
-const SAMPLES = [SAMPLE_2023, SAMPLE_2011, SAMPLE_KEI_2019, SAMPLE_KEI_2024];
+/**
+ * 2008年初度登録の軽自動車の**自動車検査証返納証明書**（抹消済み）。
+ *
+ * 通常の車検証・記録事項とは券面QRの構成が大きく異なることが、この実機サンプルで判明した。
+ *
+ * - **QRが7つあり、5つのブロックと2つの単独QRで構成される。**
+ *   通常の軽自動車（`K/32/` `K/22/` の2つ）に対し、`K/81/` `K/71/` `K/51/` が加わる
+ * - `K/32/`（車両情報）が**先頭ではない**。連結して先頭から数える方式では位置がずれる
+ * - **抹消済みでも自動車登録番号が入っている。** ナンバーの有無では抹消を判定できない
+ * - ブロックヘッダを持たない単独QR（所有者の住所 / 型式指定番号）が混ざる
+ * - `K/32/` の本体3項目目が `270220`。通常の車検証では `999999` だったため、
+ *   この位置は定数ではないと分かった（意味は未特定）
+ */
+const SAMPLE_KEI_RETURN_2008: Sample = {
+  label: '2008年初度登録の軽自動車・返納証明書（抹消済み・QR7つ）',
+  segments: [
+    'K/81/沖縄　　５８０た５６７８/L650S-0000005/K0000TF0000000',
+    'K/71/軽自動車/乗用/自家用/001/4/-/-/-/1000/-/151/122000/km',
+    '沖縄県那覇市泉崎１丁目１−１',
+    'K/51/テスト　株式会社',
+    'K/32/-  /127430008/270220/0804/DBA-L650S/0050/-/-/0028/10/096/-/-/-/-   /-    /01/999',
+    'K/22/沖縄　　５８０た５６７８/1/L650S-0000005/EF/4',
+    '127430008',
+  ],
+  expected: {
+    vehicleCategory: 'light',
+    registrationStatus: 'deregistered',
+    plateNumber: '沖縄 580 た 5678',
+    chassisNumber: 'L650S-0000005',
+    engineModel: 'EF',
+    model: 'DBA-L650S',
+    firstRegistrationYearMonth: '2008-04',
+    typeSpecificationNumber: '12743',
+    classificationNumber: '0008',
+  },
+};
+
+const SAMPLES = [
+  SAMPLE_2023,
+  SAMPLE_2011,
+  SAMPLE_KEI_2019,
+  SAMPLE_KEI_2024,
+  SAMPLE_KEI_RETURN_2008,
+];
 
 /** 任意のサンプルの一部を差し替えた入力を作る（異常系・モックデータ用） */
 function withReplacementIn(
@@ -307,60 +350,95 @@ describe('車両区分ごとのブロックヘッダ', () => {
 /* -------------------------------------------------------------------- */
 
 describe('車検証の種類の判別', () => {
-  it.each([
-    { label: '2023年の登録車', sample: SAMPLE_2023, category: 'registered' },
-    { label: '2011年の登録車', sample: SAMPLE_2011, category: 'registered' },
-    { label: '2019年の軽自動車', sample: SAMPLE_KEI_2019, category: 'light' },
-    { label: '2024年の軽自動車', sample: SAMPLE_KEI_2024, category: 'light' },
-  ])('$label の車両区分を $category と判定する', ({ sample, category }) => {
-    expect(parseOrFail(sample.segments).vehicleCategory).toBe(category);
+  it.each(SAMPLES)('$label: 車両区分を期待どおりに判定する', ({ segments, expected }) => {
+    expect(parseOrFail(segments).vehicleCategory).toBe(expected.vehicleCategory);
   });
 
-  it.each(SAMPLES)('$label: ナンバーがあるので active と判定する', ({ segments }) => {
-    expect(parseOrFail(segments).registrationStatus).toBe('active');
+  it.each(SAMPLES)('$label: 登録状態を期待どおりに判定する', ({ segments, expected }) => {
+    expect(parseOrFail(segments).registrationStatus).toBe(expected.registrationStatus);
+  });
+
+  it('抹消済みでも自動車登録番号は入っている（ナンバーの有無では判定できない）', () => {
+    // 返納証明書の実機サンプルで判明した。「抹消ならナンバーが無い」という
+    // 当初の想定は誤りで、券面QRにはナンバーがそのまま入っている
+    const data = parseOrFail(SAMPLE_KEI_RETURN_2008.segments);
+
+    expect(data.registrationStatus).toBe('deregistered');
+    expect(data.plateNumber).toBe('沖縄 580 た 5678');
   });
 });
 
 /**
- * 抹消済み車両（登録識別情報等通知書 / 自動車検査証返納証明書）。
+ * 軽自動車の返納証明書（抹消済み）で判明した、通常の車検証との構成の違い。
  *
- * **実機サンプルは未入手**（マイルストーン #9 / #10）。「自動車登録番号の項目が
- * プレースホルダで埋められる」という**仮説**に基づくモックデータで、判定ロジックだけを検証する。
- * 実物が手に入ったら、このモックを実データ由来のフィクスチャに置き換えること。
+ * 実機サンプル {@link SAMPLE_KEI_RETURN_2008} に基づく。
  */
-describe('抹消済み車両（モックデータ・実機サンプル未入手）', () => {
-  /** 値が無い項目のプレースホルダ。券面QRでは `-` に空白が続く形で符号化されている */
-  const PLACEHOLDER = '-';
+describe('軽自動車: 返納証明書のブロック構成', () => {
+  it('車両情報が先頭ブロックでなくても取り出せる', () => {
+    // 返納証明書では `K/81/` `K/71/` …と続き、`K/32/`（車両情報）は5つ目に現れる。
+    // 連結して先頭から数える方式では位置がずれてしまう
+    const data = parseOrFail(SAMPLE_KEI_RETURN_2008.segments);
 
-  const deregisteredRegistered = () =>
-    withReplacementIn(SAMPLE_2023, '沖縄  ５０６れ１２３４', PLACEHOLDER);
+    expect(data.model).toBe('DBA-L650S');
+    expect(data.firstRegistrationYearMonth).toBe('2008-04');
+    expect(data.typeSpecificationNumber).toBe('12743');
+  });
 
-  const deregisteredLight = () =>
-    withReplacementIn(SAMPLE_KEI_2024, '沖縄　　４８０わ３４５６', PLACEHOLDER);
+  it('ブロックヘッダを持たない単独QR（住所・型式指定番号）が混ざっても影響を受けない', () => {
+    const data = parseOrFail(SAMPLE_KEI_RETURN_2008.segments);
 
-  it('登録車: ナンバーがプレースホルダなら「登録車 / 抹消」と判定する', () => {
-    const data = parseOrFail(deregisteredRegistered());
+    expect(data.chassisNumber).toBe('L650S-0000005');
+    expect(data.engineModel).toBe('EF');
+  });
+
+  it('車両情報と登録情報だけでもパースできるが、抹消済みとは判定されない', () => {
+    // 抹消を示すブロック（K/81/）を読み取らないと、通常の車検証と同じ扱いになる。
+    // 「券面のQRをすべて読み取る」ことが、種類を正しく判定する条件になっている
+    const essential = SAMPLE_KEI_RETURN_2008.segments.filter(
+      (segment) => segment.startsWith('K/32/') || segment.startsWith('K/22/'),
+    );
+
+    expect(parseOrFail(essential)).toMatchObject({
+      ...SAMPLE_KEI_RETURN_2008.expected,
+      registrationStatus: 'active',
+    });
+  });
+
+  it('QRの並び順が入れ替わっても同じ結果になる（ブロック番号で識別するため）', () => {
+    // 軽自動車はQR1つがブロック1つに対応しており、値がQRをまたがない。
+    // ブロック番号で必要なものを選ぶので、読み取り順に依存しない
+    const shuffled = [...SAMPLE_KEI_RETURN_2008.segments].reverse();
+
+    expect(parseOrFail(shuffled)).toMatchObject(SAMPLE_KEI_RETURN_2008.expected);
+  });
+
+  it('車両情報ブロック（K/32/）が無い場合は UNSUPPORTED_FORMAT で失敗する', () => {
+    const withoutVehicleBlock = SAMPLE_KEI_RETURN_2008.segments.filter(
+      (segment) => !segment.startsWith('K/32/'),
+    );
+    const result = parseElectronicShaken(withoutVehicleBlock);
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.code).toBe('UNSUPPORTED_FORMAT');
+  });
+});
+
+/**
+ * 登録車の抹消（登録識別情報等通知書）。
+ *
+ * **実機サンプルは未入手。** 軽自動車の返納証明書では「抹消済みでもナンバーが入っている」
+ * ことが分かったため、登録車でも同様である可能性が高く、**プレースホルダによる判定は
+ * ほとんど機能しない見込み**である。それでも、ナンバーの項目がプレースホルダだったときに
+ * 落ちないことと、読み取り失敗（空）を抹消と取り違えないことは担保しておく。
+ */
+describe('登録車の抹消（実機サンプル未入手）', () => {
+  it('ナンバーがプレースホルダなら deregistered として扱う', () => {
+    const data = parseOrFail(withReplacementIn(SAMPLE_2023, '沖縄  ５０６れ１２３４', '-'));
 
     expect(data.vehicleCategory).toBe('registered');
     expect(data.registrationStatus).toBe('deregistered');
     expect(data.plateNumber).toBe('');
-  });
-
-  it('軽自動車: ナンバーがプレースホルダなら「軽自動車 / 抹消」と判定する', () => {
-    const data = parseOrFail(deregisteredLight());
-
-    expect(data.vehicleCategory).toBe('light');
-    expect(data.registrationStatus).toBe('deregistered');
-    expect(data.plateNumber).toBe('');
-  });
-
-  it('抹消済みでも、ナンバー以外の項目は通常どおり取り出せる', () => {
-    const data = parseOrFail(deregisteredRegistered());
-
-    expect(data.chassisNumber).toBe(SAMPLE_2023.expected.chassisNumber);
-    expect(data.model).toBe(SAMPLE_2023.expected.model);
-    expect(data.engineModel).toBe(SAMPLE_2023.expected.engineModel);
-    expect(data.typeSpecificationNumber).toBe(SAMPLE_2023.expected.typeSpecificationNumber);
   });
 
   it('ナンバーが空でプレースホルダでもない場合は、抹消と見なさず INVALID_FIELD で失敗する', () => {
@@ -434,10 +512,26 @@ describe('異常系', () => {
     expect(result.error.code).toBe('EMPTY_INPUT');
   });
 
-  it.each(SAMPLES)(
-    '$label: 券面QRの一部しか読めていない場合は UNSUPPORTED_FORMAT で失敗する',
+  it.each([SAMPLE_2023, SAMPLE_2011])(
+    '$label（登録車）: 券面QRの一部しか読めていない場合は UNSUPPORTED_FORMAT で失敗する',
     ({ segments }) => {
+      // 登録車は1レコードがQRをまたいで分割されているため、1つ欠けるとフィールドが足りなくなる
       const result = parseElectronicShaken(segments.slice(0, -1));
+
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.error.code).toBe('UNSUPPORTED_FORMAT');
+    },
+  );
+
+  it.each([SAMPLE_KEI_2019, SAMPLE_KEI_2024, SAMPLE_KEI_RETURN_2008])(
+    '$label（軽自動車）: 車両情報ブロックが読めていない場合は UNSUPPORTED_FORMAT で失敗する',
+    ({ segments }) => {
+      // 軽自動車はQR1つがブロック1つなので、「何個読めたか」ではなく
+      // 「必要なブロックがあるか」で判定される
+      const result = parseElectronicShaken(
+        segments.filter((segment) => !segment.startsWith('K/32/')),
+      );
 
       expect(result.success).toBe(false);
       if (result.success) return;
@@ -527,6 +621,16 @@ describe('isShakenQrSegment', () => {
     { label: '制御文字を含む', text: `2/AB${String.fromCharCode(1)}CD/1` },
   ])('$label は券面QRではないと判定する', ({ text }) => {
     expect(isShakenQrSegment(text)).toBe(false);
+  });
+
+  it.each([
+    { label: '所有者の住所', text: '沖縄県那覇市泉崎１丁目１−１' },
+    { label: '所有者の氏名', text: 'テスト　株式会社' },
+    { label: '型式指定番号（数字のみ）', text: '127430008' },
+  ])('区切り文字を持たない単独QR（$label）も受け付ける', ({ text }) => {
+    // 返納証明書の実機サンプルに含まれていた。パースには使わないが、
+    // 券面のQRを順に読んでいるときに「車検証のQRではない」と出すのは正しくない
+    expect(isShakenQrSegment(text)).toBe(true);
   });
 
   it('前後に空白があっても判定に影響しない', () => {

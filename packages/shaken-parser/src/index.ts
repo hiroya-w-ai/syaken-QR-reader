@@ -84,6 +84,32 @@ const BLOCK_HEADER_LENGTH = {
   kei: 2,
 } as const;
 
+/**
+ * 軽自動車のブロック番号。
+ *
+ * 軽自動車の券面QRは **QR1つがブロック1つ**に対応しており、値がQRをまたがない。
+ * そのため連結して位置で数えるのではなく、**ブロック番号で必要なものを選ぶ**。
+ *
+ * 通常の車検証・記録事項は `32` `22` の2ブロックだけだが、
+ * **自動車検査証返納証明書（抹消済み）では `81` `71` `51` が加わり、
+ * `32` は先頭ブロックではなくなる**（実機サンプルで確認）。
+ * ブロックヘッダを持たない単独QR（所有者の住所・型式指定番号）も混ざる。
+ */
+const KEI_BLOCK_NUMBER = {
+  /** 車両情報（型式・初度登録年月・型式指定番号など） */
+  vehicle: '32',
+  /** 登録情報（車両番号・車台番号・原動機の型式） */
+  registration: '22',
+  /**
+   * 抹消済みの書類にのみ現れるブロック（車両番号・車台番号・証明書番号）。
+   *
+   * @remarks
+   * 返納証明書の実機サンプル1台と、通常の車検証3台の比較による判定。
+   * 番号そのものの意味は特定できていない。
+   */
+  deregistration: '81',
+} as const;
+
 /** 車両情報ブロック（レコード先頭）の、ヘッダを除いた本体内での位置 */
 const VEHICLE_BLOCK_INDEX = {
   /** 型式指定番号(5桁) + 類別区分番号(4桁) を結合した9桁のコード。例: `201860007` */
@@ -183,6 +209,108 @@ function detectRegistrationStatus(rawPlateNumber: string): RegistrationStatus {
   return PLACEHOLDER_PATTERN.test(rawPlateNumber) ? 'deregistered' : 'active';
 }
 
+/** パースに必要なブロックを取り出した結果 */
+interface ExtractedBlocks {
+  /** 車両情報ブロックの本体（ヘッダを除いたもの） */
+  readonly vehicleBlock: readonly string[];
+  /** 登録情報ブロックの本体（ヘッダを除いたもの） */
+  readonly registrationBlock: readonly string[];
+  readonly registrationStatus: RegistrationStatus;
+}
+
+/**
+ * 軽自動車の券面QRを、ブロック番号ごとに分解する。
+ *
+ * 軽自動車はQR1つがブロック1つに対応しており、値がQRをまたがない。
+ * ブロックヘッダを持たない単独QR（所有者の住所・型式指定番号）は読み飛ばす。
+ */
+function collectKeiBlocks(segments: readonly string[]): Map<string, readonly string[]> {
+  const blocks = new Map<string, readonly string[]>();
+
+  for (const segment of segments) {
+    const fields = segment.split(FIELD_SEPARATOR);
+    const [marker, blockNumber] = fields;
+
+    if (marker !== KEI_VEHICLE_MARKER) continue;
+    // ブロック番号は数字。値の一部がたまたま `K` で始まっただけのものを拾わないようにする
+    if (blockNumber === undefined || !/^\d+$/.test(blockNumber)) continue;
+
+    blocks.set(blockNumber, fields.slice(BLOCK_HEADER_LENGTH.kei));
+  }
+
+  return blocks;
+}
+
+/**
+ * 軽自動車の券面QRから、必要なブロックを取り出す。
+ *
+ * 連結して位置で数えるのではなく**ブロック番号で選ぶ**ため、返納証明書のように
+ * ブロックが増えても、QRの読み取り順が入れ替わっても影響を受けない。
+ */
+function extractKeiBlocks(
+  blocks: Map<string, readonly string[]>,
+): ParseResult<ExtractedBlocks> {
+  const vehicleBlock = blocks.get(KEI_BLOCK_NUMBER.vehicle);
+  const registrationBlock = blocks.get(KEI_BLOCK_NUMBER.registration);
+
+  if (
+    vehicleBlock === undefined ||
+    registrationBlock === undefined ||
+    vehicleBlock.length < VEHICLE_BLOCK_BODY_LENGTH ||
+    registrationBlock.length < REGISTRATION_BLOCK_LENGTH
+  ) {
+    return failure(
+      'UNSUPPORTED_FORMAT',
+      '軽自動車の券面QRとして必要な情報がそろっていません。券面のQRコードをすべて読み取ってください。',
+    );
+  }
+
+  return success({
+    vehicleBlock,
+    registrationBlock,
+    // 抹消済みの書類にのみ現れるブロックの有無で判定する。
+    // 返納証明書には車両番号がそのまま入っているため、ナンバーの有無では判定できない
+    // （実機サンプルで確認）
+    registrationStatus: blocks.has(KEI_BLOCK_NUMBER.deregistration)
+      ? 'deregistered'
+      : 'active',
+  });
+}
+
+/**
+ * 登録車の券面QRから、必要なブロックを取り出す。
+ *
+ * 登録車はブロックがQRをまたいで分割されているため、全セグメントを連結してから
+ * 位置で数える。連結で壊れるのはブロックの継ぎ目だけなので、
+ * **車両情報は前から、登録情報は後ろから**数えれば影響を受けない。
+ */
+function extractRegisteredBlocks(
+  segments: readonly string[],
+): ParseResult<ExtractedBlocks> {
+  const fields = segments.join('').split(FIELD_SEPARATOR);
+  const headerLength = BLOCK_HEADER_LENGTH.registered;
+
+  if (fields.length < headerLength + VEHICLE_BLOCK_BODY_LENGTH + REGISTRATION_BLOCK_LENGTH) {
+    return failure(
+      'UNSUPPORTED_FORMAT',
+      '電子車検証の券面QRとして解釈できません。券面のQRコードをすべて読み取ってください。',
+    );
+  }
+
+  const registrationBlock = fields.slice(-REGISTRATION_BLOCK_LENGTH);
+
+  return success({
+    vehicleBlock: fields.slice(headerLength),
+    registrationBlock,
+    // 登録車の抹消（登録識別情報等通知書）は実機サンプル未入手。
+    // 軽自動車の返納証明書では抹消済みでもナンバーが入っていたため、
+    // 登録車でもこの判定はほとんど機能しない見込みだが、判断材料が他に無い
+    registrationStatus: detectRegistrationStatus(
+      readRawField(registrationBlock, REGISTRATION_BLOCK_INDEX.plateNumber),
+    ),
+  });
+}
+
 /**
  * 9桁のコードを型式指定番号（先頭5桁）と類別区分番号（後半4桁）に分解する。
  *
@@ -269,6 +397,12 @@ export function normalizeQrSegments(input: string | readonly string[]): string[]
   return segments.map((segment) => segment.trim()).filter((segment) => segment.length > 0);
 }
 
+/** 所有者の住所・氏名など、日本語の値だけが入った単独QRを見分けるためのパターン */
+const JAPANESE_PATTERN = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
+
+/** 型式指定番号など、数字だけが入った単独QRを見分けるためのパターン */
+const DIGITS_ONLY_PATTERN = /^\d+$/;
+
 /** 制御文字（改行・タブを含む）。券面QRのテキストには現れない */
 const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F]/;
 
@@ -280,11 +414,19 @@ const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F]/;
  * 「検出」し、誤り訂正をすり抜けた無意味な文字列を返すことがある**（実機で確認）。
  * これをそのまま読み取り済みへ積むと、パースが黙って失敗する。
  *
- * 判定は次の2点のみで行う。券面QRの形式に踏み込みすぎると、未検証の車種
- * （輸入車・旧車など）を誤って弾く恐れがあるため、確実に言えることだけを見る。
+ * 券面QRの形式に踏み込みすぎると、未検証の車種（輸入車・旧車など）を誤って弾く恐れが
+ * あるため、確実に言えることだけを見る。制御文字を含まないことに加えて、
+ * 次のいずれかに当てはまれば受け付ける。
  *
- * - 項目の区切り文字（`/`）を含むこと。券面QRは必ず複数の項目に分かれている
- * - 制御文字を含まないこと
+ * - 項目の区切り文字（`/`）を含む（ブロック形式のQR）
+ * - 日本語を含む（所有者の住所・氏名だけが入った単独QR）
+ * - 数字だけで構成される（型式指定番号だけが入った単独QR）
+ *
+ * @remarks
+ * 当初は「`/` を含むこと」だけを条件にしていたが、返納証明書の実機サンプルに
+ * **区切り文字を持たない単独QR**（住所 / 型式指定番号）が含まれており、
+ * それらを誤って退けていた。これらはパースには使わないが、利用者が券面のQRを
+ * 順に読んでいるときに「車検証のQRではない」と表示されるのは正しくない。
  *
  * @param text デコード済みのQRテキスト
  * @returns 券面QRのセグメントとして妥当なら `true`
@@ -292,10 +434,13 @@ const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F]/;
 export function isShakenQrSegment(text: string): boolean {
   const trimmed = text.trim();
 
+  if (trimmed.length === 0) return false;
+  if (CONTROL_CHARACTERS.test(trimmed)) return false;
+
   return (
-    trimmed.length > 0 &&
-    trimmed.includes(FIELD_SEPARATOR) &&
-    !CONTROL_CHARACTERS.test(trimmed)
+    trimmed.includes(FIELD_SEPARATOR) ||
+    JAPANESE_PATTERN.test(trimmed) ||
+    DIGITS_ONLY_PATTERN.test(trimmed)
   );
 }
 
@@ -319,41 +464,31 @@ export function parseElectronicShaken(
     return failure('EMPTY_INPUT', 'QRコードのテキストが空です。読み取り直してください。');
   }
 
-  const fields = rawSegments.join('').split(FIELD_SEPARATOR);
-
-  // ブロックヘッダの形が車両区分で異なる（登録車は `2` の1項目、
-  // 軽自動車は `K` + ブロック番号の2項目）。ヘッダ長の決定と車両区分の判定は同じ根拠による
-  const isKeiVehicle = fields[0] === KEI_VEHICLE_MARKER;
+  // 軽自動車のブロック（`K` + ブロック番号）が1つでもあれば軽自動車とみなす。
+  // 先頭QRだけを見ると、読み取り順が入れ替わったときに判定を誤る
+  const keiBlocks = collectKeiBlocks(rawSegments);
+  const isKeiVehicle = keiBlocks.size > 0;
   const vehicleCategory: VehicleCategory = isKeiVehicle ? 'light' : 'registered';
-  const headerLength = isKeiVehicle
-    ? BLOCK_HEADER_LENGTH.kei
-    : BLOCK_HEADER_LENGTH.registered;
 
-  if (fields.length < headerLength + VEHICLE_BLOCK_BODY_LENGTH + REGISTRATION_BLOCK_LENGTH) {
-    return failure(
-      'UNSUPPORTED_FORMAT',
-      '電子車検証の券面QRとして解釈できません。券面のQRコードをすべて読み取ってください。',
-    );
+  // 抽出の方法が車両区分で異なる。軽自動車はQR1つがブロック1つなのでブロック番号で選べるが、
+  // 登録車はブロックがQRをまたいで分割されているため、連結してから位置で数えるしかない
+  const extracted = isKeiVehicle
+    ? extractKeiBlocks(keiBlocks)
+    : extractRegisteredBlocks(rawSegments);
+
+  if (!extracted.success) {
+    return failure(extracted.error.code, extracted.error.message);
   }
 
-  // 先頭ブロックはヘッダの後ろから、登録情報ブロックはレコードの末尾から数える。
-  // 連結によって壊れるのはブロックの継ぎ目だけなので、両端から見れば影響を受けない。
-  const vehicleBlock = fields.slice(headerLength);
-  const registrationBlock = fields.slice(-REGISTRATION_BLOCK_LENGTH);
+  const { vehicleBlock, registrationBlock, registrationStatus } = extracted.data;
 
   const { typeSpecificationNumber, classificationNumber } = splitTypeAndClassificationCode(
     readField(vehicleBlock, VEHICLE_BLOCK_INDEX.typeAndClassificationCode),
   );
 
-  // 抹消済みかどうかはプレースホルダの有無で決まるため、値に倒す前の生の文字列を見る
-  const rawPlateNumber = readRawField(
-    registrationBlock,
-    REGISTRATION_BLOCK_INDEX.plateNumber,
-  );
-
   return validateElectronicShakenData({
     vehicleCategory,
-    registrationStatus: detectRegistrationStatus(rawPlateNumber),
+    registrationStatus,
     plateNumber: normalizePlateNumber(
       readField(registrationBlock, REGISTRATION_BLOCK_INDEX.plateNumber),
     ),
