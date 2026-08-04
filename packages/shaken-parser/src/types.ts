@@ -281,12 +281,16 @@ export type ElectronicShakenData = z.infer<typeof electronicShakenDataSchema>;
  * - `INCOMPLETE_SCAN`: 項目は取り出せたが、**申告された書類の判定に必要なQRがまだ読めていない**。
  *   抹消済みの書類だと申告されたのに、抹消を示すブロックが見つからない場合に返す。
  *   利用者が読み取りを続ければ解消するため、他のコードとは扱いが異なる
+ * - `AMBIGUOUS_ORDER`: **QRの並び順を確定できない**。登録車は読み取り順を問わずに
+ *   解決を試みるが、複数の並びが等しくもっともらしい場合にこれを返す。
+ *   利用者が券面どおりに並べ替えれば解消するため、これも扱いが異なる
  */
 export const PARSE_ERROR_CODES = [
   'EMPTY_INPUT',
   'UNSUPPORTED_FORMAT',
   'INVALID_FIELD',
   'INCOMPLETE_SCAN',
+  'AMBIGUOUS_ORDER',
 ] as const;
 
 export const parseErrorCodeSchema = z.enum(PARSE_ERROR_CODES);

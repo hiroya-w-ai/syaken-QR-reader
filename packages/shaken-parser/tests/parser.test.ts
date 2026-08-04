@@ -233,6 +233,49 @@ const SAMPLES = [
   SAMPLE_DEREGISTERED_2016,
 ];
 
+/**
+ * 登録車のサンプルだけを集めたもの。
+ *
+ * 読み取り順の扱いが軽自動車と根本的に違う（値がQRをまたいで割れる）ため、
+ * 順序に関する観点はこちらにだけ適用する。
+ */
+const REGISTERED_SAMPLES = SAMPLES.filter(
+  (sample) => sample.expected.vehicleCategory === 'registered',
+);
+
+/** 配列の全順列を列挙する（テストで総当たりするため） */
+function permutationsOf<T>(items: readonly T[]): T[][] {
+  if (items.length <= 1) return [[...items]];
+
+  const result: T[][] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const head = items[i] as T;
+    const rest = [...items.slice(0, i), ...items.slice(i + 1)];
+    for (const permutation of permutationsOf(rest)) {
+      result.push([head, ...permutation]);
+    }
+  }
+  return result;
+}
+
+/** 1つのサンプルで試す並びの上限。これを超えたら等間隔で間引く */
+const MAX_ORDERINGS_PER_SAMPLE = 60;
+
+/**
+ * 順序への非依存を確かめる並びを作る。
+ *
+ * パーサ自身も内部で全順列を試すため、テストでも全順列を回すと**階乗の二乗**になる
+ * （QR7つなら 5040 × 5040）。全数が現実的な範囲は全数を、超える場合は
+ * 等間隔で間引いたものを使う。乱数を使わないので結果は毎回同じ。
+ */
+function orderingsOf(segments: readonly string[]): string[][] {
+  const all = permutationsOf(segments);
+  if (all.length <= MAX_ORDERINGS_PER_SAMPLE * 2) return all;
+
+  const step = Math.ceil(all.length / MAX_ORDERINGS_PER_SAMPLE);
+  return all.filter((_, index) => index % step === 0);
+}
+
 /** 任意のサンプルの一部を差し替えた入力を作る（異常系・モックデータ用） */
 function withReplacementIn(
   sample: Sample,
@@ -544,6 +587,113 @@ describe('登録車: 登録識別情報等通知書のブロック構成', () =>
     if (result.success) return;
     expect(result.error.code).toBe('INVALID_FIELD');
     expect(result.error.issues?.some((issue) => issue.includes('plateNumber'))).toBe(true);
+  });
+});
+
+/* -------------------------------------------------------------------- */
+/*  読み取り順への非依存（登録車）                                       */
+/* -------------------------------------------------------------------- */
+
+/**
+ * 登録車の券面QRを、読み取った順に関係なく同じ結果へ解決できること。
+ *
+ * 軽自動車はブロック番号（`32` / `22` / `81`）で識別するため元から順序非依存だが、
+ * 登録車はブロックヘッダが `2` / `1` だけで連番を持たず、さらに値がQRをまたいで
+ * 割れる（`6AA` + `-MXPK11`）。**券面の内容からは順序が決まらない。**
+ *
+ * そこで全順列を試し、妥当な候補すべてが一致する項目をそのまま採用する。
+ * 実機サンプルでは型式以外の6項目が常に一致し、型式だけが2候補に割れるため、
+ * そこだけ**型式の形**で決着させる。
+ */
+describe('読み取り順への非依存（登録車）', () => {
+  it.each(REGISTERED_SAMPLES)(
+    '$label: どの順序で読んでも同じ結果になる',
+    (sample) => {
+      const expected = parseSample(sample);
+
+      for (const permutation of orderingsOf(sample.segments)) {
+        const result = parseElectronicShaken(permutation, {
+          declaredDocument: sample.declaredDocument,
+        });
+
+        expect(result.success).toBe(true);
+        if (!result.success) return;
+        // `rawSegments` は読み取った順そのものなので比較から外す
+        const { rawSegments: _raw, ...fields } = result.data;
+        const { rawSegments: _expectedRaw, ...expectedFields } = expected;
+        expect(fields).toEqual(expectedFields);
+      }
+    },
+  );
+
+  it.each(REGISTERED_SAMPLES)('$label: 逆順で読んでも同じ結果になる', (sample) => {
+    const reversed = [...sample.segments].reverse();
+
+    expect(
+      parseOrFail(reversed, { declaredDocument: sample.declaredDocument }),
+    ).toMatchObject(sample.expected);
+  });
+
+  it('型式が途中で切れた候補（`6AA-`）は選ばない', () => {
+    // 車両情報ブロックの続きを入れ替えると、型式が `6AA-` になる候補が生まれる。
+    // 項目数は 18/5 のままでスキーマも通ってしまうため、形で退ける必要がある
+    const [first, second, third, ...rest] = SAMPLE_2023.segments;
+    const swapped = [first, third, second, ...rest].filter(
+      (segment): segment is string => segment !== undefined,
+    );
+
+    expect(parseOrFail(swapped).model).toBe('6AA-MXPK11');
+  });
+
+  it('鍵になるのは型式だけで、他の項目はどの順序でも変わらない', () => {
+    // 実データを総当たりした結果、割れるのは型式のみだった。
+    // 他の項目まで割れるようになったら前提が変わったということなので気付けるようにする
+    const [first, second, third, ...rest] = SAMPLE_2023.segments;
+    const swapped = [first, third, second, ...rest].filter(
+      (segment): segment is string => segment !== undefined,
+    );
+    const data = parseOrFail(swapped);
+
+    expect(data.plateNumber).toBe(SAMPLE_2023.expected.plateNumber);
+    expect(data.chassisNumber).toBe(SAMPLE_2023.expected.chassisNumber);
+    expect(data.engineModel).toBe(SAMPLE_2023.expected.engineModel);
+    expect(data.firstRegistrationYearMonth).toBe(
+      SAMPLE_2023.expected.firstRegistrationYearMonth,
+    );
+  });
+
+  it('どの候補も型式の形を満たさない場合は AMBIGUOUS_ORDER で失敗する', () => {
+    // 型式のハイフンを潰すと、正しい候補（`6AA9MXPK11`）も誤りの候補（`6AA-`）も
+    // 形を満たさなくなる。決め手が無いので、黙って選ばずに利用者へ返す
+    const result = parseElectronicShaken(withReplacement('-MXPK11', '9MXPK11'));
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.code).toBe('AMBIGUOUS_ORDER');
+  });
+
+  it('候補が1つなら、型式が想定の形でなくても採用する', () => {
+    // 排出ガス規制識別記号を持たない旧車を想定。候補が割れていない以上、
+    // 形を理由に弾くと読めるはずのものが読めなくなる
+    const [, , , plate, registration] = SAMPLE_2023.segments;
+    // 車両情報ブロックを1つのQRにまとめると、ブロック内の順序に曖昧さが無くなる
+    const oldCar = [
+      '2/-   /201860007/999999/2308/AE',
+      '86/0074/-   /-   /0041/28/-  /2/0/K/0001/-    /230704/01',
+      plate,
+      registration,
+    ].filter((segment): segment is string => segment !== undefined);
+
+    expect(parseOrFail(oldCar).model).toBe('AE86');
+  });
+
+  it('軽自動車には総当たりを持ち込まない（結果が変わらないこと）', () => {
+    // 軽自動車はブロック番号で識別しており、順序非依存はすでに成立している
+    const shuffled = [...SAMPLE_KEI_RETURN_2008.segments].reverse();
+
+    expect(
+      parseOrFail(shuffled, { declaredDocument: 'return-certificate' }),
+    ).toMatchObject(SAMPLE_KEI_RETURN_2008.expected);
   });
 });
 
@@ -901,7 +1051,6 @@ describe('未検証の仕様', () => {
   it.todo('型式指定番号を持たない輸入車（プレースホルダ）の扱いを決める');
   it.todo('1990年代に初度登録された車両の年月を19xx年として解釈する');
   it.todo('券面QRから有効期間の満了する日を取り出す');
-  it.todo('QRの読み取り順が入れ替わった場合の扱いを決める');
 });
 
 describe('validateElectronicShakenData', () => {

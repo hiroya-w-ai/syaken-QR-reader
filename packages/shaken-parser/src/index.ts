@@ -447,6 +447,175 @@ function reconcileWithDeclaration(
   return success({ registrationStatus: 'active', warnings });
 }
 
+/* -------------------------------------------------------------------------- */
+/*  読み取り順の解決（登録車）                                                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 全順列を試すセグメント数の上限。
+ *
+ * 実機サンプルは登録車で5〜7個。`8! = 40320` 通りまで許容しておけば余裕がある。
+ * 7個（5040通り）で実測 5ms 程度なので、ライブ読み取り中に呼んでも支障はない。
+ * 超えた場合は読み取り順のまま扱う（総当たりが指数的に伸びるため）。
+ */
+const MAX_PERMUTED_SEGMENTS = 8;
+
+/**
+ * 型式の形（「排出ガス規制識別記号 - 型式」）。
+ *
+ * **順序の決着にのみ使い、スキーマの必須条件にはしない。**
+ * 候補が1つしか無ければ形を問わず採用するため、この記号を持たない旧車・輸入車が
+ * 来ても弾かれない（{@link resolveRegisteredData} を参照）。
+ */
+const MODEL_FORM_PATTERN = /^[0-9A-Z]{1,5}-[0-9A-Z]{2,}$/;
+
+/** 配列の全順列を、必要になった分だけ生成する */
+function* permutations<T>(items: readonly T[]): Generator<readonly T[]> {
+  if (items.length <= 1) {
+    yield items;
+    return;
+  }
+
+  for (let i = 0; i < items.length; i += 1) {
+    const head = items[i] as T;
+    const rest = [...items.slice(0, i), ...items.slice(i + 1)];
+    for (const permutation of permutations(rest)) {
+      yield [head, ...permutation];
+    }
+  }
+}
+
+/**
+ * 取り出したブロックから、車検証データの各項目を組み立てて検証する。
+ *
+ * 順列ごとに呼ぶため、副作用を持たせない。`registrationStatus` は券面から
+ * 判定したままの値（`deregistered` / `unknown`）で、申告との突き合わせは
+ * 順序が確定してから1回だけ行う。
+ */
+function buildShakenData(
+  vehicleCategory: VehicleCategory,
+  extracted: ExtractedBlocks,
+  rawSegments: readonly string[],
+): ParseResult<ElectronicShakenData> {
+  const { vehicleBlock, registrationBlock, registrationStatus } = extracted;
+
+  const { typeSpecificationNumber, classificationNumber } = splitTypeAndClassificationCode(
+    readField(vehicleBlock, VEHICLE_BLOCK_INDEX.typeAndClassificationCode),
+  );
+
+  return validateElectronicShakenData({
+    vehicleCategory,
+    registrationStatus,
+    plateNumber: normalizePlateNumber(
+      readField(registrationBlock, REGISTRATION_BLOCK_INDEX.plateNumber),
+    ),
+    chassisNumber: readField(registrationBlock, REGISTRATION_BLOCK_INDEX.chassisNumber),
+    engineModel: readField(registrationBlock, REGISTRATION_BLOCK_INDEX.engineModel),
+    model: readField(vehicleBlock, VEHICLE_BLOCK_INDEX.model),
+    firstRegistrationYearMonth: toIsoYearMonth(
+      readField(vehicleBlock, VEHICLE_BLOCK_INDEX.firstRegistrationYearMonth),
+    ),
+    typeSpecificationNumber,
+    classificationNumber,
+    rawSegments,
+  });
+}
+
+/**
+ * 軽自動車の券面QRを解決する。
+ *
+ * ブロック番号で必要なものを選ぶため、総当たりは要らない（元から順序非依存）。
+ */
+function resolveKeiData(
+  keiBlocks: Map<string, readonly string[]>,
+  rawSegments: readonly string[],
+): ParseResult<ElectronicShakenData> {
+  const extracted = extractKeiBlocks(keiBlocks);
+  if (!extracted.success) {
+    return failure(extracted.error.code, extracted.error.message);
+  }
+
+  return buildShakenData('light', extracted.data, rawSegments);
+}
+
+/**
+ * 登録車の券面QRを、**読み取り順に依存せず**解決する。
+ *
+ * 登録車のブロックヘッダは `2` / `1` だけで連番を持たず、さらに値がQRをまたいで
+ * 割れる（型式 `6AA` + `-MXPK11`）。**券面の内容からは順序が決まらない。**
+ *
+ * そこで全順列を試し、妥当だった候補を突き合わせる。実機サンプル3台を総当たりした
+ * 結果は次のとおりで、**7項目のうち6項目は順序を問わず一致した**。
+ * ブロックを本体のフィールド数で選んでいるため、ブロック単位の順序はすでに無関係で、
+ * 残る曖昧さは車両情報ブロック内のチャンク順だけだった。
+ *
+ * | 車両 | 正しい型式 | もう一方の候補 |
+ * | --- | --- | --- |
+ * | 2023年式 | `6AA-MXPK11` | `6AA-` |
+ * | 2011年式 | `DAA-GP3` | `DA96` |
+ * | 2016年式・通知書 | `DAA-NHP10` | `DAA096` |
+ *
+ * 誤りの候補はいずれも型式の形を満たさないため、そこで決着させる。
+ * **決着できなければ黙って選ばず `AMBIGUOUS_ORDER` を返す。**
+ * 間違った値を通すより、利用者に並べ替えてもらう方が安全（CLAUDE.md 設計原則）。
+ */
+function resolveRegisteredData(
+  rawSegments: readonly string[],
+): ParseResult<ElectronicShakenData> {
+  // 値が同じ候補は1つにまとめる。ブロック単位の順序違いはここでほとんど潰れる
+  const candidates = new Map<string, ElectronicShakenData>();
+  // 候補が1つも無かったときに返す失敗。読み取り順で試したものを使い、
+  // `UNSUPPORTED_FORMAT` / `INVALID_FIELD` と issues をそのまま活かす
+  let firstFailure: ParseResult<ElectronicShakenData> | null = null;
+
+  const orders =
+    rawSegments.length <= MAX_PERMUTED_SEGMENTS
+      ? permutations(rawSegments)
+      : [rawSegments];
+
+  for (const order of orders) {
+    const extracted = extractRegisteredBlocks(order);
+    if (!extracted.success) {
+      firstFailure ??= failure(extracted.error.code, extracted.error.message);
+      continue;
+    }
+
+    // `rawSegments` は読み取った順のまま返す。順列は解決の手段であって、
+    // 利用者が実際に読んだ順の記録を書き換えるものではない
+    const built = buildShakenData('registered', extracted.data, rawSegments);
+    if (!built.success) {
+      firstFailure ??= built;
+      continue;
+    }
+
+    candidates.set(JSON.stringify(built.data), built.data);
+  }
+
+  if (candidates.size === 0) {
+    return (
+      firstFailure ??
+      failure(
+        'UNSUPPORTED_FORMAT',
+        '電子車検証の券面QRとして解釈できません。券面のQRコードをすべて読み取ってください。',
+      )
+    );
+  }
+
+  const all = [...candidates.values()];
+  // 型式の形で絞る。1つも残らないなら絞らない（形を満たさない型式もありうる）
+  const preferred = all.filter((candidate) => MODEL_FORM_PATTERN.test(candidate.model));
+  const resolved = preferred.length > 0 ? preferred : all;
+
+  if (resolved.length > 1) {
+    return failure(
+      'AMBIGUOUS_ORDER',
+      'QRコードの並び順を確定できません。券面の左から右の順に並べ替えてください。',
+    );
+  }
+
+  return success(resolved[0] as ElectronicShakenData);
+}
+
 /**
  * 9桁のコードを型式指定番号（先頭5桁）と類別区分番号（後半4桁）に分解する。
  *
@@ -598,11 +767,12 @@ export interface ParseOptions {
  * 例外は投げず、失敗時も {@link ParseResult} の失敗系で返す（CLAUDE.md 設計原則 3）。
  * ブラウザAPI・DOMには一切依存しないため、Web／React Native／Node のいずれからも呼べる。
  *
- * 券面の複数QRは**読み取った順に並べて渡すこと**。1レコードがQRをまたいで分割されて
- * いるため、順序が変わると正しく分解できない（軽自動車はブロック番号で識別するため
- * 順序に依存しない）。
+ * **読み取り順は問わない。** 軽自動車はブロック番号で識別し、登録車は全順列を試して
+ * 解決する（{@link resolveRegisteredData} を参照）。ただし登録車で並びを一意に
+ * 決められない場合は `AMBIGUOUS_ORDER` を返すため、券面の並び順で渡せる場合は
+ * その方が確実。
  *
- * @param input デコード済みのQRテキスト。文字列単体、または券面の複数QRを順に並べた配列。
+ * @param input デコード済みのQRテキスト。文字列単体、または券面の複数QRを並べた配列。
  * @param options 利用者の申告など、判定を補う任意の情報。
  */
 export function parseElectronicShaken(
@@ -621,49 +791,29 @@ export function parseElectronicShaken(
   const isKeiVehicle = keiBlocks.size > 0;
   const vehicleCategory: VehicleCategory = isKeiVehicle ? 'light' : 'registered';
 
-  // 抽出の方法が車両区分で異なる。軽自動車はQR1つがブロック1つなのでブロック番号で選べるが、
-  // 登録車はブロックがQRをまたいで分割されているため、連結してから位置で数えるしかない
-  const extracted = isKeiVehicle
-    ? extractKeiBlocks(keiBlocks)
-    : extractRegisteredBlocks(rawSegments);
+  // 解決の方法が車両区分で異なる。軽自動車はQR1つがブロック1つなので、ブロック番号で
+  // 選べば順序に依存しない。登録車はブロックがQRをまたいで割れるため総当たりが要る
+  const resolved = isKeiVehicle
+    ? resolveKeiData(keiBlocks, rawSegments)
+    : resolveRegisteredData(rawSegments);
 
-  if (!extracted.success) {
-    return failure(extracted.error.code, extracted.error.message);
+  if (!resolved.success) {
+    return resolved;
   }
-
-  const { vehicleBlock, registrationBlock, registrationStatus: detected } = extracted.data;
 
   // 券面から言えることと、利用者の申告を突き合わせて登録状態を確定させる
   const reconciled = reconcileWithDeclaration(
     options?.declaredDocument,
     vehicleCategory,
-    detected,
+    resolved.data.registrationStatus,
   );
   if (!reconciled.success) {
     return failure(reconciled.error.code, reconciled.error.message);
   }
   const { registrationStatus, warnings } = reconciled.data;
 
-  const { typeSpecificationNumber, classificationNumber } = splitTypeAndClassificationCode(
-    readField(vehicleBlock, VEHICLE_BLOCK_INDEX.typeAndClassificationCode),
-  );
-
-  const validated = validateElectronicShakenData({
-    vehicleCategory,
-    registrationStatus,
-    plateNumber: normalizePlateNumber(
-      readField(registrationBlock, REGISTRATION_BLOCK_INDEX.plateNumber),
-    ),
-    chassisNumber: readField(registrationBlock, REGISTRATION_BLOCK_INDEX.chassisNumber),
-    engineModel: readField(registrationBlock, REGISTRATION_BLOCK_INDEX.engineModel),
-    model: readField(vehicleBlock, VEHICLE_BLOCK_INDEX.model),
-    firstRegistrationYearMonth: toIsoYearMonth(
-      readField(vehicleBlock, VEHICLE_BLOCK_INDEX.firstRegistrationYearMonth),
-    ),
-    typeSpecificationNumber,
-    classificationNumber,
-    rawSegments,
-  });
+  // 登録状態は申告との突き合わせで変わりうるので、確定した値で作り直して検証し直す
+  const validated = validateElectronicShakenData({ ...resolved.data, registrationStatus });
 
   if (!validated.success || warnings.length === 0) {
     return validated;

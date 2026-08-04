@@ -15,6 +15,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowUpDown,
   Camera,
   ChevronDown,
   ChevronUp,
@@ -35,6 +36,7 @@ import {
   parseElectronicShaken,
   type DocumentKind,
   type ElectronicShakenData,
+  type ParseErrorCode,
   type ParseResult,
 } from "@syaken/shaken-parser";
 import { DocumentKindSelect } from "@/components/document-kind-select";
@@ -105,6 +107,19 @@ const SAMPLES: ReadonlyArray<{
       "127430008",
     ],
   },
+];
+
+/**
+ * 「壊れている」のではなく、利用者の操作で解消できる失敗。
+ *
+ * これらは読み取りを中断させず、何をすればよいかを画面に出す。
+ * それ以外の失敗（券面QRとして解釈できない・値が不正）とは扱いを分ける。
+ */
+const ACTIONABLE_ERROR_CODES: readonly ParseErrorCode[] = [
+  // 抹消済みの書類と申告されたが、抹消を示すQRをまだ読んでいない
+  "INCOMPLETE_SCAN",
+  // 登録車で、QRの並び順が一意に決まらなかった
+  "AMBIGUOUS_ORDER",
 ];
 
 /** 写真からの読み取り結果を画面に伝えるメッセージ */
@@ -268,9 +283,9 @@ export default function Home() {
       if (parsed.success) {
         setResult(parsed);
         setIsScanning(false);
-      } else if (parsed.error.code === "INCOMPLETE_SCAN") {
-        // 全項目はそろったが、抹消の判定に必要なQRだけが足りていない。
-        // 読み取りは続けたまま「あと少し」であることを画面に出す
+      } else if (ACTIONABLE_ERROR_CODES.includes(parsed.error.code)) {
+        // 「壊れている」のではなく、あと一歩で完了する状態。
+        // 読み取りは続けたまま、何をすればよいかを画面に出す
         setResult(parsed);
       }
 
@@ -332,7 +347,7 @@ export default function Home() {
       if (parsed.success) {
         setResult(parsed);
         setIsScanning(false);
-      } else if (parsed.error.code === "INCOMPLETE_SCAN") {
+      } else if (ACTIONABLE_ERROR_CODES.includes(parsed.error.code)) {
         setResult(parsed);
       }
     } catch (error) {
@@ -565,8 +580,8 @@ export default function Home() {
               読み取り済みのQRコード（{segments.length}件）
             </h2>
             <p className="text-xs text-muted-foreground">
-              券面の<strong>左から右の順</strong>に並んでいる必要があります。
-              順序が違う場合は ↑↓ で入れ替えてください。
+              並び順は<strong>自動で判別する</strong>ため、読み取った順序は問いません。
+              まれに判別できない場合だけ、↑↓ で券面の左から右の順に並べ替えてください。
             </p>
           </div>
           <ol className="divide-y divide-border rounded-lg border border-border">
@@ -674,6 +689,22 @@ export default function Home() {
               <p className="text-xs text-muted-foreground">
                 書類の選択が正しいかも確認してください。通常の車検証・記録事項の場合は、
                 上の選択を「自動車検査証／自動車検査証記録事項」に変えてください。
+              </p>
+            </>
+          ) : result.error.code === "AMBIGUOUS_ORDER" ? (
+            /*
+              並び順が一意に決まらなかった。値は取れているが、どれが正しいか
+              判断できない状態。誤った値を通すより利用者に並べ替えてもらう
+            */
+            <>
+              <h2 className="flex items-center gap-2 text-sm font-medium">
+                <ArrowUpDown className="size-4 shrink-0" aria-hidden />
+                QRコードの並び順を確認してください
+              </h2>
+              <p className="text-sm">{result.error.message}</p>
+              <p className="text-xs text-muted-foreground">
+                上の一覧の ↑↓ で、券面の左から右の順に並べ替えてから
+                「パースする」を押してください。
               </p>
             </>
           ) : (
