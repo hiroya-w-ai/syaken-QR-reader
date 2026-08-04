@@ -12,13 +12,14 @@
  */
 
 import { useState } from "react";
-import { ClipboardCopy, ScanLine, Send } from "lucide-react";
+import { ClipboardCopy, ScanLine, Send, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 
-import type {
-  ElectronicShakenData,
-  RegistrationStatus,
-  VehicleCategory,
+import {
+  REGISTRATION_STATUS_LABELS,
+  VEHICLE_CATEGORY_LABELS,
+  type ElectronicShakenData,
+  type ParseWarning,
 } from "@syaken/shaken-parser";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,6 +33,7 @@ import {
 } from "@/components/ui/dialog";
 import {
   buildHandoffPayload,
+  isConfirmed,
   type HandoffSource,
   type HandoffTransport,
   type ShakenHandoffPayload,
@@ -46,16 +48,6 @@ type QrFieldKey = Exclude<
   keyof ElectronicShakenData,
   "rawSegments" | "vehicleCategory" | "registrationStatus"
 >;
-
-const VEHICLE_CATEGORY_LABELS: Record<VehicleCategory, string> = {
-  registered: "登録車",
-  light: "軽自動車",
-};
-
-const REGISTRATION_STATUS_LABELS: Record<RegistrationStatus, string> = {
-  active: "ナンバーあり",
-  deregistered: "抹消",
-};
 
 interface FieldDefinition {
   /** 画面に出す日本語の項目名 */
@@ -97,6 +89,8 @@ const QR_FIELD_KEYS = Object.keys(QR_FIELDS) as readonly QrFieldKey[];
 interface ScanResultPanelProps {
   /** パース結果 */
   readonly data: ElectronicShakenData;
+  /** 選択した書類と読み取り結果の食い違い。パーサが返したものをそのまま渡す */
+  readonly warnings?: readonly ParseWarning[];
   /** どの経路で読み取ったか。引き渡し先での監査に使う */
   readonly sources: readonly HandoffSource[];
   /**
@@ -110,12 +104,19 @@ interface ScanResultPanelProps {
 
 export function ScanResultPanel({
   data,
+  warnings = [],
   sources,
   onHandoff,
 }: ScanResultPanelProps) {
   const [preview, setPreview] = useState<ShakenHandoffPayload | null>(null);
 
+  // 登録状態が確定していないものは引き渡さない。書類を選んで読み取れば必ず確定するため、
+  // ここに来るのは手入力など例外的な経路のみ
+  const confirmed = isConfirmed(data);
+
   const handleSubmit = async () => {
+    if (!confirmed) return;
+
     const payload = buildHandoffPayload(data, sources);
 
     if (onHandoff === undefined) {
@@ -154,10 +155,13 @@ export function ScanResultPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-medium">読み取り結果</h2>
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* 車検証の種類。券面QRの構造から判定したもので、利用者が選ぶものではない */}
+          {/*
+            車検証の種類。車両区分は券面QRの構造から判定したもので、
+            登録状態は選択した書類との突き合わせで確定したもの
+          */}
           <Badge
             variant={
-              data.registrationStatus === "deregistered" ? "destructive" : "secondary"
+              data.registrationStatus === "active" ? "secondary" : "destructive"
             }
           >
             {VEHICLE_CATEGORY_LABELS[data.vehicleCategory]} /{" "}
@@ -170,13 +174,45 @@ export function ScanResultPanel({
         </div>
       </div>
 
+      {/*
+        選択した書類と読み取り結果の食い違い。抹消の証拠は券面を優先しているため
+        値そのものは正しいが、書類の取り違えに気付けるよう必ず見せる
+      */}
+      {warnings.length > 0 && (
+        <div
+          className="flex items-start gap-2 rounded-lg border border-destructive/50 bg-destructive/5 p-3"
+          role="alert"
+        >
+          <TriangleAlert
+            className="mt-0.5 size-4 shrink-0 text-destructive"
+            aria-hidden
+          />
+          <div className="flex flex-col gap-1">
+            <p className="text-sm font-medium text-destructive">
+              選択した書類と読み取り結果が一致しません
+            </p>
+            <ul className="flex list-disc flex-col gap-1 pl-4 text-xs text-muted-foreground">
+              {warnings.map((warning) => (
+                <li key={warning.message}>{warning.message}</li>
+              ))}
+            </ul>
+            <p className="text-xs text-muted-foreground">
+              上の内容はQRコードから読み取ったものです。書類の選択が正しいか確認してください。
+            </p>
+          </div>
+        </div>
+      )}
+
       <dl className="divide-y divide-border rounded-lg border border-border">
         {QR_FIELD_KEYS.map((key) => {
           const field = QR_FIELDS[key];
           const value = data[key];
-          // 抹消済みの車両にはナンバーが無い。空欄のままだと読み取り漏れと区別が付かない
+          // 抹消済みの書類にもナンバーは入っているが（実機サンプルで確認）、
+          // 未確認の書類で空になる場合に読み取り漏れと区別が付かなくなるため補足する
           const isMissingPlate =
-            key === "plateNumber" && data.registrationStatus === "deregistered";
+            key === "plateNumber" &&
+            data.registrationStatus === "deregistered" &&
+            value.length === 0;
 
           return (
             <div key={key} className="flex flex-col gap-1 p-3">
@@ -186,7 +222,7 @@ export function ScanResultPanel({
               </dd>
               {isMissingPlate ? (
                 <p className="text-xs text-muted-foreground">
-                  抹消済みのため、ナンバーはありません
+                  抹消済みのため、この書類には記載がありません
                 </p>
               ) : (
                 field.hint !== undefined && (
@@ -199,14 +235,21 @@ export function ScanResultPanel({
       </dl>
 
       <div className="flex flex-col gap-2">
-        <Button size="lg" onClick={() => void handleSubmit()}>
+        <Button size="lg" onClick={() => void handleSubmit()} disabled={!confirmed}>
           <Send aria-hidden />
           この内容で送信
         </Button>
-        <p className="text-xs text-muted-foreground">
-          値の修正はできません。誤りがある場合はQRコードを読み直してください。
-          車両登録の入力欄は、送信先の画面で構築されます。
-        </p>
+        {confirmed ? (
+          <p className="text-xs text-muted-foreground">
+            値の修正はできません。誤りがある場合はQRコードを読み直してください。
+            車両登録の入力欄は、送信先の画面で構築されます。
+          </p>
+        ) : (
+          <p className="text-xs text-destructive">
+            登録状態が確定していないため送信できません。
+            読み取る書類の種類を選んでから読み直してください。
+          </p>
+        )}
       </div>
 
       <Dialog

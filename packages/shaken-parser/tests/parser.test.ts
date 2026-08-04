@@ -5,7 +5,9 @@ import {
   normalizeQrSegments,
   parseElectronicShaken,
   validateElectronicShakenData,
+  type DocumentKind,
   type ElectronicShakenData,
+  type ParseOptions,
 } from '../src/index';
 
 /**
@@ -20,7 +22,14 @@ interface Sample {
   readonly label: string;
   /** 券面のQRを読み取り順に並べたもの */
   readonly segments: readonly string[];
-  /** パース結果の期待値（`rawSegments` を除く全項目） */
+  /** この券面に対応する、利用者が申告するはずの書類の種類 */
+  readonly declaredDocument: DocumentKind;
+  /**
+   * パース結果の期待値（`rawSegments` を除く全項目）。
+   *
+   * `registrationStatus` は **{@link declaredDocument} を正しく申告したとき**の値。
+   * 申告しなければ、抹消の証拠が無い券面は `unknown` になる。
+   */
   readonly expected: Omit<ElectronicShakenData, 'rawSegments'>;
 }
 
@@ -39,6 +48,7 @@ const SAMPLE_2023: Sample = {
     '2/沖縄  ５０６れ１２３４',
     '/1/MXPK11-0000001/M15A-1NM/1',
   ],
+  declaredDocument: 'inspection-certificate',
   expected: {
     vehicleCategory: 'registered',
     registrationStatus: 'active',
@@ -68,6 +78,7 @@ const SAMPLE_2011: Sample = {
     '2/沖縄　　５０８れ５６７',
     '８/1/GP3-0000002/LEA-MF6/1',
   ],
+  declaredDocument: 'inspection-certificate',
   expected: {
     vehicleCategory: 'registered',
     registrationStatus: 'active',
@@ -96,6 +107,7 @@ const SAMPLE_KEI_2019: Sample = {
     'K/32/-  /193840002/999999/1911/6BA-JF3/0054/-/-/0036/28/073/-/-/-/-   /-    /01/999',
     'K/22/沖縄　　５８Ａわ７８９０/1/JF3-0000003/S07B/1',
   ],
+  declaredDocument: 'inspection-certificate',
   expected: {
     vehicleCategory: 'light',
     registrationStatus: 'active',
@@ -122,6 +134,7 @@ const SAMPLE_KEI_2024: Sample = {
     'K/32/-  /203160006/999999/2409/3BD-S700V/0047/-/-/0044/28/077/-/-/-/-   /-    /01/999',
     'K/22/沖縄　　４８０わ３４５６/1/S700V-0000004/KF/1',
   ],
+  declaredDocument: 'inspection-certificate',
   expected: {
     vehicleCategory: 'light',
     registrationStatus: 'active',
@@ -159,6 +172,7 @@ const SAMPLE_KEI_RETURN_2008: Sample = {
     'K/22/沖縄　　５８０た５６７８/1/L650S-0000005/EF/4',
     '127430008',
   ],
+  declaredDocument: 'return-certificate',
   expected: {
     vehicleCategory: 'light',
     registrationStatus: 'deregistered',
@@ -196,6 +210,7 @@ const SAMPLE_DEREGISTERED_2016: Sample = {
     '1//////',
     '1/姫路　　５０１め９０１２/NHP10-0000006/T0000LN0000000',
   ],
+  declaredDocument: 'registration-notice',
   expected: {
     vehicleCategory: 'registered',
     registrationStatus: 'deregistered',
@@ -239,14 +254,22 @@ function withReplacement(target: string, replacement: string): string[] {
 }
 
 /** パースに成功することを前提に、結果のデータを取り出す */
-function parseOrFail(segments: readonly string[]): ElectronicShakenData {
-  const result = parseElectronicShaken(segments);
+function parseOrFail(
+  segments: readonly string[],
+  options?: ParseOptions,
+): ElectronicShakenData {
+  const result = parseElectronicShaken(segments, options);
   if (!result.success) {
     throw new Error(
       `パースに失敗しました: ${result.error.code} ${(result.error.issues ?? []).join(', ')}`,
     );
   }
   return result.data;
+}
+
+/** 書類の種類を正しく申告した状態でパースする（実運用と同じ呼び方） */
+function parseSample(sample: Sample): ElectronicShakenData {
+  return parseOrFail(sample.segments, { declaredDocument: sample.declaredDocument });
 }
 
 describe('normalizeQrSegments', () => {
@@ -275,9 +298,12 @@ describe('normalizeQrSegments', () => {
   });
 });
 
-describe.each(SAMPLES)('実機サンプル: $label', ({ segments, expected }) => {
+describe.each(SAMPLES)('実機サンプル: $label', (sample) => {
+  const { segments, expected } = sample;
+
   it('全項目を期待どおりに取り出す', () => {
-    expect(parseOrFail(segments)).toMatchObject(expected);
+    // 実運用と同じく、手元の書類の種類を申告した状態で読み取る
+    expect(parseSample(sample)).toMatchObject(expected);
   });
 
   it('読み取った生のQRテキストを読み取り順で保持する', () => {
@@ -389,11 +415,12 @@ describe('車両区分ごとのブロックヘッダ', () => {
 
 describe('車検証の種類の判別', () => {
   it.each(SAMPLES)('$label: 車両区分を期待どおりに判定する', ({ segments, expected }) => {
+    // 車両区分は券面QRの構造そのものから決まるため、申告に関係なく判定できる
     expect(parseOrFail(segments).vehicleCategory).toBe(expected.vehicleCategory);
   });
 
-  it.each(SAMPLES)('$label: 登録状態を期待どおりに判定する', ({ segments, expected }) => {
-    expect(parseOrFail(segments).registrationStatus).toBe(expected.registrationStatus);
+  it.each(SAMPLES)('$label: 登録状態を期待どおりに判定する', (sample) => {
+    expect(parseSample(sample).registrationStatus).toBe(sample.expected.registrationStatus);
   });
 
   it('抹消済みでも自動車登録番号は入っている（ナンバーの有無では判定できない）', () => {
@@ -429,16 +456,17 @@ describe('軽自動車: 返納証明書のブロック構成', () => {
     expect(data.engineModel).toBe('EF');
   });
 
-  it('車両情報と登録情報だけでもパースできるが、抹消済みとは判定されない', () => {
-    // 抹消を示すブロック（K/81/）を読み取らないと、通常の車検証と同じ扱いになる。
-    // 「券面のQRをすべて読み取る」ことが、種類を正しく判定する条件になっている
+  it('車両情報と登録情報だけでもパースできるが、登録状態は unknown になる', () => {
+    // 抹消を示すブロック（K/81/）を読み取らないと、抹消の証拠が無い。
+    // これを `active` と断定すると抹消車がナンバーありとして引き渡されるため、
+    // 「判断できない」に倒す
     const essential = SAMPLE_KEI_RETURN_2008.segments.filter(
       (segment) => segment.startsWith('K/32/') || segment.startsWith('K/22/'),
     );
 
     expect(parseOrFail(essential)).toMatchObject({
       ...SAMPLE_KEI_RETURN_2008.expected,
-      registrationStatus: 'active',
+      registrationStatus: 'unknown',
     });
   });
 
@@ -492,16 +520,16 @@ describe('登録車: 登録識別情報等通知書のブロック構成', () =>
     expect(data.plateNumber).toBe('姫路 501 め 9012');
   });
 
-  it('ヘッダが 1 のブロックを読み取っていなければ、通常の車検証として扱う', () => {
+  it('ヘッダが 1 のブロックを読み取っていなければ、登録状態は unknown になる', () => {
     // 抹消の判定はヘッダ `1` のブロックの有無による。
-    // 券面のQRをすべて読み取ることが、種類を正しく判定する条件になっている
+    // 読み取っていない状態を `active` と断定しない
     const withoutDeregistrationBlocks = SAMPLE_DEREGISTERED_2016.segments.filter(
       (segment) => !segment.startsWith('1/'),
     );
 
     expect(parseOrFail(withoutDeregistrationBlocks)).toMatchObject({
       ...SAMPLE_DEREGISTERED_2016.expected,
-      registrationStatus: 'active',
+      registrationStatus: 'unknown',
     });
   });
 
@@ -516,6 +544,169 @@ describe('登録車: 登録識別情報等通知書のブロック構成', () =>
     if (result.success) return;
     expect(result.error.code).toBe('INVALID_FIELD');
     expect(result.error.issues?.some((issue) => issue.includes('plateNumber'))).toBe(true);
+  });
+});
+
+/* -------------------------------------------------------------------- */
+/*  利用者が申告した書類との突き合わせ                                   */
+/* -------------------------------------------------------------------- */
+
+/**
+ * 券面QRから言えるのは「抹消**である**」ことだけで、「抹消でない」ことは
+ * 何枚読んでも証明できない。そのため登録状態の確定は、利用者が申告した
+ * 書類の種類との突き合わせで行う。
+ *
+ * この突き合わせは同時に**読み逃しの検出器**として働く。抹消済みの書類だと
+ * 申告されたのに証拠のブロックが読めていなければ、読み取りが終わっていない。
+ */
+describe('申告された書類との突き合わせ', () => {
+  /** 通知書のうち、抹消の証拠（ヘッダ `1` のブロック）を除いたもの */
+  const NOTICE_WITHOUT_EVIDENCE = SAMPLE_DEREGISTERED_2016.segments.filter(
+    (segment) => !segment.startsWith('1/'),
+  );
+
+  it('申告しなければ、抹消の証拠が無い券面は unknown のままになる', () => {
+    expect(parseOrFail(SAMPLE_2023.segments).registrationStatus).toBe('unknown');
+  });
+
+  it('申告しなくても、抹消の証拠があれば deregistered と判定する', () => {
+    expect(parseOrFail(SAMPLE_DEREGISTERED_2016.segments).registrationStatus).toBe(
+      'deregistered',
+    );
+  });
+
+  it('「検査証」と申告し、抹消の証拠が無ければ active に確定する', () => {
+    const result = parseElectronicShaken(SAMPLE_2023.segments, {
+      declaredDocument: 'inspection-certificate',
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.registrationStatus).toBe('active');
+    expect(result.warnings ?? []).toEqual([]);
+  });
+
+  it('「検査証」と申告しても、抹消の証拠があれば deregistered を優先して警告する', () => {
+    // 申告よりも券面の証拠を信じる。利用者が書類を選び間違えても、
+    // 抹消車が現役として引き渡されることはない
+    const result = parseElectronicShaken(SAMPLE_DEREGISTERED_2016.segments, {
+      declaredDocument: 'inspection-certificate',
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.registrationStatus).toBe('deregistered');
+    expect(result.warnings?.map((warning) => warning.code)).toContain('DOCUMENT_MISMATCH');
+  });
+
+  it.each([
+    { label: '通知書', sample: SAMPLE_DEREGISTERED_2016 },
+    { label: '返納証明書', sample: SAMPLE_KEI_RETURN_2008 },
+  ])('「$label」と申告し、証拠も揃っていれば警告なしで成功する', ({ sample }) => {
+    const result = parseElectronicShaken(sample.segments, {
+      declaredDocument: sample.declaredDocument,
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.registrationStatus).toBe('deregistered');
+    expect(result.warnings ?? []).toEqual([]);
+  });
+
+  it('「通知書」と申告したのに証拠が無ければ INCOMPLETE_SCAN で失敗する', () => {
+    // これが今回塞ぐ事故。通知書はQR7つのうち5つ読めば全項目そろってしまうため、
+    // 証拠のブロックを読まないまま「現役」として引き渡されうる
+    const result = parseElectronicShaken(NOTICE_WITHOUT_EVIDENCE, {
+      declaredDocument: 'registration-notice',
+    });
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.code).toBe('INCOMPLETE_SCAN');
+  });
+
+  it('「返納証明書」と申告したのに証拠が無ければ INCOMPLETE_SCAN で失敗する', () => {
+    const essential = SAMPLE_KEI_RETURN_2008.segments.filter(
+      (segment) => segment.startsWith('K/32/') || segment.startsWith('K/22/'),
+    );
+    const result = parseElectronicShaken(essential, {
+      declaredDocument: 'return-certificate',
+    });
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.code).toBe('INCOMPLETE_SCAN');
+  });
+
+  it('通常の車検証を「通知書」と申告した場合も INCOMPLETE_SCAN で失敗する', () => {
+    // 読み進めても証拠は出てこないが、パーサからは読み逃しと区別できない。
+    // 利用者が書類の選択を直すことで解消する
+    const result = parseElectronicShaken(SAMPLE_2023.segments, {
+      declaredDocument: 'registration-notice',
+    });
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.code).toBe('INCOMPLETE_SCAN');
+  });
+
+  it('同じQRでも「検査証」と申告すれば active として成功する', () => {
+    // 一つ上のテストと同じ入力。申告だけで結果が変わることを示す
+    const result = parseElectronicShaken(NOTICE_WITHOUT_EVIDENCE, {
+      declaredDocument: 'inspection-certificate',
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.registrationStatus).toBe('active');
+  });
+
+  it('申告した書類と車両区分が食い違えば、区分は券面を優先して警告する', () => {
+    // 「返納証明書」は軽自動車の書類だが、読み取ったのは登録車のQR
+    const result = parseElectronicShaken(SAMPLE_DEREGISTERED_2016.segments, {
+      declaredDocument: 'return-certificate',
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.vehicleCategory).toBe('registered');
+    expect(result.warnings?.map((warning) => warning.code)).toContain('DOCUMENT_MISMATCH');
+  });
+
+  it('警告のメッセージに読み取り内容を含めない（設計原則 2）', () => {
+    const result = parseElectronicShaken(SAMPLE_DEREGISTERED_2016.segments, {
+      declaredDocument: 'inspection-certificate',
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    for (const warning of result.warnings ?? []) {
+      expect(warning.message).not.toContain(SAMPLE_DEREGISTERED_2016.expected.chassisNumber);
+      expect(warning.message).not.toContain(SAMPLE_DEREGISTERED_2016.expected.plateNumber);
+    }
+  });
+
+  it('「検査証」の申告は登録車・軽自動車のどちらでも警告を出さない', () => {
+    // 現役の車検証は表題が共通で、区分は券面から判定できる。区分は照合しない
+    for (const sample of [SAMPLE_2023, SAMPLE_KEI_2019]) {
+      const result = parseElectronicShaken(sample.segments, {
+        declaredDocument: 'inspection-certificate',
+      });
+
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.warnings ?? []).toEqual([]);
+    }
+  });
+
+  it('申告しても、券面QRとして解釈できなければ従来どおり失敗する', () => {
+    const result = parseElectronicShaken('https://example.com/vehicle/1234', {
+      declaredDocument: 'inspection-certificate',
+    });
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.code).toBe('UNSUPPORTED_FORMAT');
   });
 });
 

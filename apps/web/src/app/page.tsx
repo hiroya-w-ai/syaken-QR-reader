@@ -33,9 +33,11 @@ import {
 import {
   isShakenQrSegment,
   parseElectronicShaken,
+  type DocumentKind,
   type ElectronicShakenData,
   type ParseResult,
 } from "@syaken/shaken-parser";
+import { DocumentKindSelect } from "@/components/document-kind-select";
 import { QrCamera, type ScanOutcome } from "@/components/qr-camera";
 import { ScanResultPanel } from "@/components/scan-result-panel";
 import { Button } from "@/components/ui/button";
@@ -51,9 +53,14 @@ import type { HandoffSource } from "@/lib/handoff";
  * いずれも実機サンプルの構造をそのまま写し、車両を特定できる値だけを
  * ダミーへ差し替えたもの（CLAUDE.md 設計原則 2・3）。
  */
-const SAMPLES: ReadonlyArray<{ label: string; segments: string[] }> = [
+const SAMPLES: ReadonlyArray<{
+  label: string;
+  declaredDocument: DocumentKind;
+  segments: string[];
+}> = [
   {
     label: "登録車",
+    declaredDocument: "inspection-certificate",
     segments: [
       "2/-   /201860007/999999/2308/6AA",
       "-MXPK11/0074/-   /-   /0041/28/",
@@ -64,6 +71,7 @@ const SAMPLES: ReadonlyArray<{ label: string; segments: string[] }> = [
   },
   {
     label: "軽自動車",
+    declaredDocument: "inspection-certificate",
     segments: [
       "K/32/-  /203160006/999999/2409/3BD-S700V/0047/-/-/0044/28/077/-/-/-/-   /-    /01/999",
       "K/22/沖縄　　４８０わ３４５６/1/S700V-0000004/KF/1",
@@ -72,6 +80,7 @@ const SAMPLES: ReadonlyArray<{ label: string; segments: string[] }> = [
   {
     // 登録識別情報等通知書。登録情報ブロックが先頭に来て、ヘッダ `1` のブロックが加わる
     label: "登録車・通知書",
+    declaredDocument: "registration-notice",
     segments: [
       "2/姫路　　５０１め９０１２",
       "/1/NHP10-0000006/1NZ-1LM/2",
@@ -85,6 +94,7 @@ const SAMPLES: ReadonlyArray<{ label: string; segments: string[] }> = [
   {
     // 自動車検査証返納証明書。ブロックが5つ + 単独QRが2つで、通常の車検証と構成が異なる
     label: "軽自動車・返納証明書",
+    declaredDocument: "return-certificate",
     segments: [
       "K/81/沖縄　　５８０た５６７８/L650S-0000005/K0000TF0000000",
       "K/71/軽自動車/乗用/自家用/001/4/-/-/-/1000/-/151/122000/km",
@@ -180,6 +190,15 @@ function ImageDiagnosticsPanel({
 export default function Home() {
   const [segments, setSegments] = useState<readonly string[]>([]);
   const [manualText, setManualText] = useState("");
+  /**
+   * 読み取る書類の種類。利用者が読み取り前に選ぶ。
+   *
+   * 券面QRから判定できるのは「抹消**である**」ことだけで、抹消でないことは
+   * 何枚読んでも証明できない。登録状態を確定させるにはこの申告が要る。
+   */
+  const [declaredDocument, setDeclaredDocument] = useState<DocumentKind | null>(
+    null,
+  );
   const [isScanning, setIsScanning] = useState(false);
   const [result, setResult] = useState<ParseResult<ElectronicShakenData> | null>(
     null,
@@ -238,16 +257,26 @@ export default function Home() {
       setSegments(next);
       addSource("camera");
 
-      // 1つ読み取るたびにパースを試し、全項目そろった時点で自動的に読み取りを終える
-      const parsed = parseElectronicShaken(next);
+      // 1つ読み取るたびにパースを試し、全項目そろった時点で自動的に読み取りを終える。
+      //
+      // 選んだ書類が抹消済みのものなら、抹消を示すQRを読むまで成功しない
+      // （`INCOMPLETE_SCAN`）。パースに必要な項目は先にそろってしまうため、
+      // これが無いと**抹消車をナンバーありとして引き渡してしまう**
+      const parsed = parseElectronicShaken(next, {
+        declaredDocument: declaredDocument ?? undefined,
+      });
       if (parsed.success) {
         setResult(parsed);
         setIsScanning(false);
+      } else if (parsed.error.code === "INCOMPLETE_SCAN") {
+        // 全項目はそろったが、抹消の判定に必要なQRだけが足りていない。
+        // 読み取りは続けたまま「あと少し」であることを画面に出す
+        setResult(parsed);
       }
 
       return "accepted";
     },
-    [segments],
+    [segments, declaredDocument],
   );
 
   /**
@@ -297,10 +326,14 @@ export default function Home() {
           : `${added.length}件を追加しました。`,
       });
 
-      const parsed = parseElectronicShaken(next);
+      const parsed = parseElectronicShaken(next, {
+        declaredDocument: declaredDocument ?? undefined,
+      });
       if (parsed.success) {
         setResult(parsed);
         setIsScanning(false);
+      } else if (parsed.error.code === "INCOMPLETE_SCAN") {
+        setResult(parsed);
       }
     } catch (error) {
       setImageMessage({
@@ -341,7 +374,7 @@ export default function Home() {
     setResult(null);
   };
 
-  const replaceSegments = (next: readonly string[]) => {
+  const replaceSegments = (next: readonly string[], document?: DocumentKind) => {
     setIsScanning(false);
     setResult(null);
     setImageMessage(null);
@@ -349,6 +382,24 @@ export default function Home() {
     // サンプル・手入力から差し替えた場合はカメラ経由ではない
     setSources(["manual"]);
     setSegments(next);
+    if (document !== undefined) setDeclaredDocument(document);
+  };
+
+  /**
+   * 書類を選び直したら、読み取り済みを破棄して最初からにする。
+   *
+   * 別の書類のQRが混ざったまま判定すると、警告が出るだけで値は通ってしまう。
+   */
+  const changeDeclaredDocument = (next: DocumentKind) => {
+    if (next === declaredDocument) return;
+
+    setDeclaredDocument(next);
+    setSegments([]);
+    setResult(null);
+    setImageMessage(null);
+    setImageDiagnostics(null);
+    setSources([]);
+    setIsScanning(false);
   };
 
   /** ライブ映像で読めないQRの逃げ道。読み取り中も押せるようにする */
@@ -357,7 +408,7 @@ export default function Home() {
       size="lg"
       variant="outline"
       onClick={() => fileInputRef.current?.click()}
-      disabled={isDecodingImage}
+      disabled={isDecodingImage || declaredDocument === null}
     >
       {isDecodingImage ? (
         <Loader2 className="animate-spin" aria-hidden />
@@ -420,6 +471,16 @@ export default function Home() {
         </div>
       </div>
 
+      {/*
+        読み取る書類の選択。抹消済みかどうかは券面QRだけでは確定できないため、
+        読み取りの前提として必要（`DocumentKindSelect` のコメントを参照）。
+      */}
+      <DocumentKindSelect
+        value={declaredDocument}
+        onChange={changeDeclaredDocument}
+        disabled={isScanning}
+      />
+
       <section className="flex flex-col gap-3">
         {/*
           撮影・画像選択。`capture` を付けると対応端末ではカメラアプリが直接開く。
@@ -455,7 +516,11 @@ export default function Home() {
           </>
         ) : (
           <div className="flex flex-wrap gap-2">
-            <Button size="lg" onClick={startScanning}>
+            <Button
+              size="lg"
+              onClick={startScanning}
+              disabled={declaredDocument === null}
+            >
               <Camera aria-hidden />
               カメラで読み取る
             </Button>
@@ -465,7 +530,9 @@ export default function Home() {
                 key={sample.label}
                 size="lg"
                 variant="outline"
-                onClick={() => replaceSegments(sample.segments)}
+                onClick={() =>
+                  replaceSegments(sample.segments, sample.declaredDocument)
+                }
               >
                 サンプル（{sample.label}）
               </Button>
@@ -540,7 +607,15 @@ export default function Home() {
             ))}
           </ol>
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => setResult(parseElectronicShaken(segments))}>
+            <Button
+              onClick={() =>
+                setResult(
+                  parseElectronicShaken(segments, {
+                    declaredDocument: declaredDocument ?? undefined,
+                  }),
+                )
+              }
+            >
               パースする
             </Button>
             <Button
@@ -575,6 +650,7 @@ export default function Home() {
           */}
           <ScanResultPanel
             data={result.data}
+            warnings={result.warnings}
             sources={sources}
             onHandoff={send}
           />
@@ -583,17 +659,38 @@ export default function Home() {
 
       {result !== null && !result.success && (
         <section className="flex flex-col gap-2">
-          <h2 className="flex items-center gap-2 text-sm font-medium text-destructive">
-            <TriangleAlert className="size-4 shrink-0" aria-hidden />
-            読み取りに失敗しました
-          </h2>
-          <p className="text-sm">{result.error.message}</p>
-          {result.error.issues !== undefined && (
-            <ul className="list-disc pl-5 text-xs text-muted-foreground">
-              {result.error.issues.map((issue) => (
-                <li key={issue}>{issue}</li>
-              ))}
-            </ul>
+          {/*
+            `INCOMPLETE_SCAN` は「壊れている」のではなく「まだ読み終えていない」。
+            選んだ書類が抹消済みのものなら、抹消を示すQRを読むまでこの状態が続く。
+            読み取りを続ければ解消するため、失敗として突き放さない
+          */}
+          {result.error.code === "INCOMPLETE_SCAN" ? (
+            <>
+              <h2 className="flex items-center gap-2 text-sm font-medium">
+                <ScanLine className="size-4 shrink-0" aria-hidden />
+                まだ読み取れていないQRコードがあります
+              </h2>
+              <p className="text-sm">{result.error.message}</p>
+              <p className="text-xs text-muted-foreground">
+                書類の選択が正しいかも確認してください。通常の車検証・記録事項の場合は、
+                上の選択を「自動車検査証／自動車検査証記録事項」に変えてください。
+              </p>
+            </>
+          ) : (
+            <>
+              <h2 className="flex items-center gap-2 text-sm font-medium text-destructive">
+                <TriangleAlert className="size-4 shrink-0" aria-hidden />
+                読み取りに失敗しました
+              </h2>
+              <p className="text-sm">{result.error.message}</p>
+              {result.error.issues !== undefined && (
+                <ul className="list-disc pl-5 text-xs text-muted-foreground">
+                  {result.error.issues.map((issue) => (
+                    <li key={issue}>{issue}</li>
+                  ))}
+                </ul>
+              )}
+            </>
           )}
           <p className="text-xs text-muted-foreground">
             エラーコード: <code className="font-mono">{result.error.code}</code>

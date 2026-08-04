@@ -1,4 +1,7 @@
-import type { ElectronicShakenData } from "@syaken/shaken-parser";
+import type {
+  ElectronicShakenData,
+  RegistrationStatus,
+} from "@syaken/shaken-parser";
 
 /**
  * 読み取った車検証データを、呼び出し側（業務システム）へ引き渡すための形。
@@ -21,6 +24,12 @@ import type { ElectronicShakenData } from "@syaken/shaken-parser";
  * - `2`: `vehicleCategory` / `registrationStatus` を追加。あわせて
  *   **`plateNumber` が空文字になりうる**ようになった（抹消済み車両にはナンバーが無い）。
  *   「必ず値がある」と仮定していた受け取り側は壊れるため、追加だけだがバージョンを上げる
+ *
+ * @remarks
+ * パーサの `registrationStatus` に `unknown`（抹消かどうか判断できない）が加わったが、
+ * **バージョンは 2 のまま据え置いている**。`unknown` はアプリ内部の中間状態で、
+ * 引き渡しには載せないため（{@link HandoffVehicle} を参照）。受け取り側から見える
+ * 値の範囲は変わっていない。
  */
 export const HANDOFF_SCHEMA_VERSION = 2;
 
@@ -34,8 +43,17 @@ export type HandoffSource = "camera" | "photo" | "manual";
  * 生のQRテキストは個人情報を含み、登録に必要な値はパース済みの項目で足りるため
  * **引き渡さない**（CLAUDE.md 設計原則 2）。
  * `Omit` で導出しているので、パーサ側の項目が増減するとここも自動で追従する。
+ *
+ * `registrationStatus` からは `unknown` を除いている。抹消かどうか判断できないまま
+ * 引き渡すと、受け取り側が現役車として扱ってしまう恐れがあるため、
+ * **確定した値だけを外へ出す**。確定は読み取り前に選んだ書類の種類で行われる。
  */
-export type HandoffVehicle = Omit<ElectronicShakenData, "rawSegments">;
+export type HandoffVehicle = Omit<
+  ElectronicShakenData,
+  "rawSegments" | "registrationStatus"
+> & {
+  readonly registrationStatus: Exclude<RegistrationStatus, "unknown">;
+};
 
 export interface ShakenHandoffPayload {
   readonly schemaVersion: number;
@@ -46,9 +64,30 @@ export interface ShakenHandoffPayload {
   };
 }
 
+/**
+ * 登録状態が確定したパース結果。
+ *
+ * 引き渡せるのはこの形になったものだけ。{@link isConfirmed} で絞り込む。
+ */
+export type ConfirmedShakenData = ElectronicShakenData & {
+  readonly registrationStatus: Exclude<RegistrationStatus, "unknown">;
+};
+
+/**
+ * 登録状態が確定しているかを判定する。
+ *
+ * 抹消かどうかは券面QRだけでは確定できず、読み取り前に選んだ書類の種類との
+ * 突き合わせで決まる。確定していないものを引き渡さないための関門。
+ */
+export function isConfirmed(
+  data: ElectronicShakenData,
+): data is ConfirmedShakenData {
+  return data.registrationStatus !== "unknown";
+}
+
 /** パース結果から、引き渡し用のペイロードを組み立てる */
 export function buildHandoffPayload(
-  data: ElectronicShakenData,
+  data: ConfirmedShakenData,
   sources: readonly HandoffSource[],
 ): ShakenHandoffPayload {
   return {

@@ -19,14 +19,18 @@ export type IsoYearMonth = z.infer<typeof isoYearMonthSchema>;
 /**
  * 自動車登録番号（いわゆるナンバー）。
  *
- * 例: `沖縄 506 れ 9488`。QR上は全角数字・複数スペースで符号化されているため、
+ * 例: `沖縄 506 れ 1234`。QR上は全角数字・複数スペースで符号化されているため、
  * パーサ側で「運輸支局名 分類番号 ひらがな 一連指定番号」を半角スペース区切りに
  * 正規化してから保持する。
  *
- * **単体では空を許容する。** 抹消登録済みの車両（登録識別情報等通知書・
- * 自動車検査証返納証明書）にはナンバーが無いため。ただし
- * {@link registrationStatusSchema} が `active` の場合は空を認めない
- * （{@link electronicShakenDataSchema} で検証する）。
+ * **単体では空を許容する。** ただし {@link electronicShakenDataSchema} 側で、
+ * 抹消済みと確定していない限り空を認めない。
+ *
+ * @remarks
+ * 当初は「抹消済みの車両にはナンバーが無い」と想定していたが、返納証明書・
+ * 登録識別情報等通知書の実機サンプルはいずれも**ナンバーを持っていた**。
+ * 抹消済みでも空にならない可能性が高いが、未確認の書類で空になる場合に
+ * パース全体を失敗させたくないため、`deregistered` のときだけ空を許している。
  */
 export const plateNumberSchema = z.string().trim();
 
@@ -51,22 +55,95 @@ export const vehicleCategorySchema = z.enum(VEHICLE_CATEGORIES);
 
 export type VehicleCategory = z.infer<typeof vehicleCategorySchema>;
 
+/** 車両区分の日本語名。画面表示・警告メッセージで使う */
+export const VEHICLE_CATEGORY_LABELS: Record<VehicleCategory, string> = {
+  registered: '登録車',
+  light: '軽自動車',
+};
+
 /**
  * 登録状態。
  *
  * - `active`: ナンバーが付いている（通常の車検証・自動車検査証記録事項）
  * - `deregistered`: 抹消済み（登録識別情報等通知書 / 自動車検査証返納証明書）
+ * - `unknown`: **判断できない**
  *
  * @remarks
- * 抹消済み車両の実機サンプルはまだ入手できておらず、**判定基準は仮説**である
- * （`PROGRESS.md` の未解決の課題を参照）。現状は「自動車登録番号の項目が
- * プレースホルダで埋められているか」で判定している。
+ * `unknown` があるのは、券面QRから言えるのが「抹消**である**」ことだけだからである。
+ * 抹消の判定は「抹消済みの書類にのみ現れるブロックの有無」で行っているため、
+ * 証拠が見つからない状態には次の2つの意味があり、QRだけでは区別できない。
+ *
+ * 1. 通常の車検証なので、そもそも証拠が存在しない
+ * 2. 抹消済みの書類だが、証拠のQRをまだ読み取っていない
+ *
+ * これを `active` と断定すると、**抹消車がナンバーありとして引き渡される**。
+ * そのためパーサは `unknown` に倒し、確定は利用者が申告した書類の種類
+ * （{@link DOCUMENT_KINDS}）との突き合わせで行う。
  */
-export const REGISTRATION_STATUSES = ['active', 'deregistered'] as const;
+export const REGISTRATION_STATUSES = ['active', 'deregistered', 'unknown'] as const;
 
 export const registrationStatusSchema = z.enum(REGISTRATION_STATUSES);
 
 export type RegistrationStatus = z.infer<typeof registrationStatusSchema>;
+
+/** 登録状態の日本語名。画面表示・警告メッセージで使う */
+export const REGISTRATION_STATUS_LABELS: Record<RegistrationStatus, string> = {
+  active: 'ナンバーあり',
+  deregistered: '抹消',
+  unknown: '登録状態 不明',
+};
+
+/* -------------------------------------------------------------------------- */
+/*  書類の種類（利用者の申告）                                                */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * 利用者が読み取り前に申告する、手元の書類の種類。
+ *
+ * 値は**券面の表題そのもの**に対応させてある。「乗用車か軽自動車か」「抹消かどうか」を
+ * 利用者に判断させると誤りうるが、表題を選ぶだけなら紙を見れば決まる。
+ * 抹消済みの書類は車両区分ごとに表題が異なるため、これで4パターンすべてを表せる。
+ *
+ * - `inspection-certificate`: 自動車検査証／自動車検査証記録事項（現役。区分は自動判定）
+ * - `registration-notice`: 登録識別情報等通知書（登録車・抹消済み）
+ * - `return-certificate`: 自動車検査証返納証明書（軽自動車・抹消済み）
+ */
+export const DOCUMENT_KINDS = [
+  'inspection-certificate',
+  'registration-notice',
+  'return-certificate',
+] as const;
+
+export const documentKindSchema = z.enum(DOCUMENT_KINDS);
+
+export type DocumentKind = z.infer<typeof documentKindSchema>;
+
+/** 書類の日本語名。券面の表題をそのまま使う */
+export const DOCUMENT_KIND_LABELS: Record<DocumentKind, string> = {
+  'inspection-certificate': '自動車検査証／自動車検査証記録事項',
+  'registration-notice': '登録識別情報等通知書',
+  'return-certificate': '自動車検査証返納証明書',
+};
+
+/**
+ * 各書類が期待する車両区分・登録状態。
+ *
+ * 券面QRのフォーマット知識はこのパッケージに閉じ込める（CLAUDE.md 設計原則 1）ため、
+ * 「どの書類がどの区分・状態に対応するか」もここに置く。画面側はこの表を持たない。
+ */
+export const DOCUMENT_EXPECTATIONS: Record<
+  DocumentKind,
+  {
+    /** 期待する車両区分。`null` なら区分を問わない（現役の車検証は登録車・軽の両方にある） */
+    readonly vehicleCategory: VehicleCategory | null;
+    /** 期待する登録状態 */
+    readonly registrationStatus: Exclude<RegistrationStatus, 'unknown'>;
+  }
+> = {
+  'inspection-certificate': { vehicleCategory: null, registrationStatus: 'active' },
+  'registration-notice': { vehicleCategory: 'registered', registrationStatus: 'deregistered' },
+  'return-certificate': { vehicleCategory: 'light', registrationStatus: 'deregistered' },
+};
 
 /**
  * 車台番号。
@@ -137,10 +214,10 @@ export const electronicShakenDataSchema = z
     /** 車両区分（登録車 / 軽自動車） */
     vehicleCategory: vehicleCategorySchema,
 
-    /** 登録状態（ナンバーあり / 抹消済み） */
+    /** 登録状態（ナンバーあり / 抹消済み / 判断できない） */
     registrationStatus: registrationStatusSchema,
 
-    /** 自動車登録番号（ナンバー）。抹消済みの車両では空になる */
+    /** 自動車登録番号（ナンバー） */
     plateNumber: plateNumberSchema,
 
     /** 車台番号 */
@@ -172,10 +249,15 @@ export const electronicShakenDataSchema = z
     rawSegments: z.array(z.string()).readonly(),
   })
   .superRefine((data, ctx) => {
-    // ナンバーが付いている車両で登録番号が空なのは、読み取りに失敗している。
+    // 登録番号が空なのは、読み取りに失敗している。
     // 「抹消済みだから空」なのか「読めなかったから空」なのかを取り違えると、
-    // 誤った車両情報のまま登録されてしまうため、ここで失敗させる
-    if (data.registrationStatus === 'active' && data.plateNumber.length === 0) {
+    // 誤った車両情報のまま登録されてしまうため、ここで失敗させる。
+    //
+    // 抹消済みと**確定した**ときだけ空を許す。実機サンプルでは抹消済みでも
+    // ナンバーが入っていたが、未確認の書類で空になる可能性を残している。
+    // `unknown`（判断できない）で空を通してしまうと、この安全網が最も必要な
+    // 「読み取り途中」の状態で外れてしまう
+    if (data.registrationStatus !== 'deregistered' && data.plateNumber.length === 0) {
       ctx.addIssue({
         code: 'custom',
         path: ['plateNumber'],
@@ -196,11 +278,15 @@ export type ElectronicShakenData = z.infer<typeof electronicShakenDataSchema>;
  * - `EMPTY_INPUT`: 入力が空、または空文字のみ
  * - `UNSUPPORTED_FORMAT`: 電子車検証の券面QRとして解釈できない（フィールド数が足りないなど）
  * - `INVALID_FIELD`: 構造は読めたが、項目の値がスキーマを満たさない
+ * - `INCOMPLETE_SCAN`: 項目は取り出せたが、**申告された書類の判定に必要なQRがまだ読めていない**。
+ *   抹消済みの書類だと申告されたのに、抹消を示すブロックが見つからない場合に返す。
+ *   利用者が読み取りを続ければ解消するため、他のコードとは扱いが異なる
  */
 export const PARSE_ERROR_CODES = [
   'EMPTY_INPUT',
   'UNSUPPORTED_FORMAT',
   'INVALID_FIELD',
+  'INCOMPLETE_SCAN',
 ] as const;
 
 export const parseErrorCodeSchema = z.enum(PARSE_ERROR_CODES);
@@ -221,9 +307,37 @@ export interface ParseError {
 }
 
 /**
+ * 警告の理由。
+ *
+ * - `DOCUMENT_MISMATCH`: 利用者が申告した書類と、読み取ったQRから判定した内容が食い違う
+ */
+export const PARSE_WARNING_CODES = ['DOCUMENT_MISMATCH'] as const;
+
+export const parseWarningCodeSchema = z.enum(PARSE_WARNING_CODES);
+
+export type ParseWarningCode = (typeof PARSE_WARNING_CODES)[number];
+
+/**
+ * パースは成功したが、利用者に確認してほしいこと。
+ *
+ * 失敗させるほどではないが黙って進めるべきでもない、という中間の状態を表す。
+ * `message` には読み取り内容を埋め込まない（CLAUDE.md 設計原則 2）。
+ */
+export interface ParseWarning {
+  readonly code: ParseWarningCode;
+  readonly message: string;
+}
+
+/**
  * パース結果。例外を投げる代わりに、成功／失敗を判別可能なユニオンで返す
  * （CLAUDE.md 設計原則 3）。
+ *
+ * `warnings` は省略可能。既存の呼び出し側は無視できる。
  */
 export type ParseResult<T> =
-  | { readonly success: true; readonly data: T }
+  | {
+      readonly success: true;
+      readonly data: T;
+      readonly warnings?: readonly ParseWarning[];
+    }
   | { readonly success: false; readonly error: ParseError };

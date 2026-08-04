@@ -1,24 +1,37 @@
 import {
+  DOCUMENT_EXPECTATIONS,
+  DOCUMENT_KIND_LABELS,
+  VEHICLE_CATEGORY_LABELS,
   electronicShakenDataSchema,
+  type DocumentKind,
   type ElectronicShakenData,
   type ParseError,
   type ParseErrorCode,
   type ParseResult,
+  type ParseWarning,
   type RegistrationStatus,
   type VehicleCategory,
 } from './types';
 
 export {
+  DOCUMENT_EXPECTATIONS,
+  DOCUMENT_KINDS,
+  DOCUMENT_KIND_LABELS,
   PARSE_ERROR_CODES,
+  PARSE_WARNING_CODES,
   REGISTRATION_STATUSES,
+  REGISTRATION_STATUS_LABELS,
   VEHICLE_CATEGORIES,
+  VEHICLE_CATEGORY_LABELS,
   chassisNumberSchema,
   classificationNumberSchema,
+  documentKindSchema,
   electronicShakenDataSchema,
   engineModelSchema,
   isoYearMonthSchema,
   modelSchema,
   parseErrorCodeSchema,
+  parseWarningCodeSchema,
   plateNumberSchema,
   registrationStatusSchema,
   typeSpecificationNumberSchema,
@@ -28,6 +41,7 @@ export {
 export type {
   ChassisNumber,
   ClassificationNumber,
+  DocumentKind,
   ElectronicShakenData,
   EngineModel,
   IsoYearMonth,
@@ -35,6 +49,8 @@ export type {
   ParseError,
   ParseErrorCode,
   ParseResult,
+  ParseWarning,
+  ParseWarningCode,
   PlateNumber,
   RegistrationStatus,
   TypeSpecificationNumber,
@@ -257,10 +273,14 @@ function extractKeiBlocks(
     registrationBlock,
     // 抹消済みの書類にのみ現れるブロックの有無で判定する。
     // 返納証明書には車両番号がそのまま入っているため、ナンバーの有無では判定できない
-    // （実機サンプルで確認）
+    // （実機サンプルで確認）。
+    //
+    // 証拠が無い場合は `active` ではなく `unknown` に倒す。「通常の車検証だから
+    // 証拠が無い」のか「返納証明書だが証拠のQRをまだ読んでいない」のかを、
+    // 券面QRだけでは区別できないため
     registrationStatus: blocks.has(KEI_BLOCK_NUMBER.deregistration)
       ? 'deregistered'
-      : 'active',
+      : 'unknown',
   });
 }
 
@@ -346,13 +366,85 @@ function extractRegisteredBlocks(
     vehicleBlock: vehicleBlock.body,
     registrationBlock: registrationBlock.body,
     // 抹消済みの書類にのみ現れるヘッダの有無で判定する。
-    // 通常の車検証のブロックはすべて `2` で、`1` は現れない（実機サンプルで確認）
+    // 通常の車検証のブロックはすべて `2` で、`1` は現れない（実機サンプルで確認）。
+    // 軽自動車と同じく、証拠が無い場合は `unknown` に倒す
     registrationStatus: blocks.some(
       (block) => block.header === DEREGISTERED_BLOCK_HEADER,
     )
       ? 'deregistered'
-      : 'active',
+      : 'unknown',
   });
+}
+
+/** 申告との突き合わせを終えた登録状態 */
+interface ReconciledStatus {
+  readonly registrationStatus: RegistrationStatus;
+  readonly warnings: readonly ParseWarning[];
+}
+
+/**
+ * 券面から判定した内容を、利用者が申告した書類の種類と突き合わせる。
+ *
+ * 券面QRから言えるのは「抹消**である**」ことだけで、「抹消でない」ことは何枚読んでも
+ * 証明できない（{@link RegistrationStatus} を参照）。そのため登録状態の確定には、
+ * 手元の書類が何かという利用者の申告が要る。
+ *
+ * 突き合わせは同時に**読み逃しの検出器**にもなる。抹消済みの書類だと申告されたのに
+ * 証拠のブロックが見つからなければ、券面のQRをまだ読み切っていない。
+ * ここで失敗を返すことで、読み取りを打ち切らせない。
+ *
+ * 申告と証拠が食い違う場合は**証拠を優先**する。利用者が書類を選び間違えても、
+ * 抹消車が現役として引き渡されることはない。
+ */
+function reconcileWithDeclaration(
+  declared: DocumentKind | undefined,
+  vehicleCategory: VehicleCategory,
+  detected: RegistrationStatus,
+): ParseResult<ReconciledStatus> {
+  if (declared === undefined) {
+    return success({ registrationStatus: detected, warnings: [] });
+  }
+
+  const expectation = DOCUMENT_EXPECTATIONS[declared];
+  const warnings: ParseWarning[] = [];
+
+  // 現役の車検証は登録車・軽自動車で表題が共通なので、区分を問わない書類がある
+  if (
+    expectation.vehicleCategory !== null &&
+    expectation.vehicleCategory !== vehicleCategory
+  ) {
+    warnings.push({
+      code: 'DOCUMENT_MISMATCH',
+      message:
+        `選択された書類は「${DOCUMENT_KIND_LABELS[declared]}」` +
+        `（${VEHICLE_CATEGORY_LABELS[expectation.vehicleCategory]}）ですが、` +
+        `読み取ったQRコードは${VEHICLE_CATEGORY_LABELS[vehicleCategory]}のものでした。`,
+    });
+  }
+
+  if (expectation.registrationStatus === 'deregistered') {
+    if (detected !== 'deregistered') {
+      return failure(
+        'INCOMPLETE_SCAN',
+        `「${DOCUMENT_KIND_LABELS[declared]}」であることを示すQRコードを、まだ読み取れていません。` +
+          '券面のQRコードをすべて読み取ってください。',
+      );
+    }
+    return success({ registrationStatus: 'deregistered', warnings });
+  }
+
+  // 申告は現役だが、券面には抹消の証拠がある。証拠を信じる
+  if (detected === 'deregistered') {
+    warnings.push({
+      code: 'DOCUMENT_MISMATCH',
+      message:
+        `選択された書類は「${DOCUMENT_KIND_LABELS[declared]}」ですが、` +
+        '読み取ったQRコードには抹消済みであることを示す情報が含まれていました。',
+    });
+    return success({ registrationStatus: 'deregistered', warnings });
+  }
+
+  return success({ registrationStatus: 'active', warnings });
 }
 
 /**
@@ -488,6 +580,18 @@ export function isShakenQrSegment(text: string): boolean {
   );
 }
 
+/** {@link parseElectronicShaken} の任意設定 */
+export interface ParseOptions {
+  /**
+   * 利用者が読み取り前に申告した、手元の書類の種類。
+   *
+   * 渡すと登録状態が確定し、申告と食い違う場合は警告または
+   * `INCOMPLETE_SCAN` の失敗を返す（{@link reconcileWithDeclaration} を参照）。
+   * 省略すると、抹消の証拠が無い券面の登録状態は `unknown` のままになる。
+   */
+  readonly declaredDocument?: DocumentKind;
+}
+
 /**
  * 電子車検証の券面QRコードのテキストをパースして {@link ElectronicShakenData} を返す。
  *
@@ -495,12 +599,15 @@ export function isShakenQrSegment(text: string): boolean {
  * ブラウザAPI・DOMには一切依存しないため、Web／React Native／Node のいずれからも呼べる。
  *
  * 券面の複数QRは**読み取った順に並べて渡すこと**。1レコードがQRをまたいで分割されて
- * いるため、順序が変わると正しく分解できない。
+ * いるため、順序が変わると正しく分解できない（軽自動車はブロック番号で識別するため
+ * 順序に依存しない）。
  *
  * @param input デコード済みのQRテキスト。文字列単体、または券面の複数QRを順に並べた配列。
+ * @param options 利用者の申告など、判定を補う任意の情報。
  */
 export function parseElectronicShaken(
   input: string | readonly string[],
+  options?: ParseOptions,
 ): ParseResult<ElectronicShakenData> {
   const rawSegments = normalizeQrSegments(input);
 
@@ -524,13 +631,24 @@ export function parseElectronicShaken(
     return failure(extracted.error.code, extracted.error.message);
   }
 
-  const { vehicleBlock, registrationBlock, registrationStatus } = extracted.data;
+  const { vehicleBlock, registrationBlock, registrationStatus: detected } = extracted.data;
+
+  // 券面から言えることと、利用者の申告を突き合わせて登録状態を確定させる
+  const reconciled = reconcileWithDeclaration(
+    options?.declaredDocument,
+    vehicleCategory,
+    detected,
+  );
+  if (!reconciled.success) {
+    return failure(reconciled.error.code, reconciled.error.message);
+  }
+  const { registrationStatus, warnings } = reconciled.data;
 
   const { typeSpecificationNumber, classificationNumber } = splitTypeAndClassificationCode(
     readField(vehicleBlock, VEHICLE_BLOCK_INDEX.typeAndClassificationCode),
   );
 
-  return validateElectronicShakenData({
+  const validated = validateElectronicShakenData({
     vehicleCategory,
     registrationStatus,
     plateNumber: normalizePlateNumber(
@@ -546,6 +664,12 @@ export function parseElectronicShaken(
     classificationNumber,
     rawSegments,
   });
+
+  if (!validated.success || warnings.length === 0) {
+    return validated;
+  }
+
+  return { success: true, data: validated.data, warnings };
 }
 
 /**
