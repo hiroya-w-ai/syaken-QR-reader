@@ -85,6 +85,22 @@ const BLOCK_HEADER_LENGTH = {
 } as const;
 
 /**
+ * 登録車で、新しいブロックの開始を示すQRの形。
+ *
+ * ブロックヘッダは1桁の数字（`2` や `1`）。値が数字で始まるQRと区別するため、
+ * **1桁であること**を条件にしている（`096/2/0/…` のような続きのQRを拾わないため）。
+ */
+const REGISTERED_BLOCK_START_PATTERN = /^\d\//;
+
+/**
+ * 登録車で、抹消済みの書類にのみ現れるブロックヘッダ。
+ *
+ * 通常の車検証のブロックはすべて `2` だが、登録識別情報等通知書では
+ * ヘッダ `1` のブロックが加わる（実機サンプルの比較による）。
+ */
+const DEREGISTERED_BLOCK_HEADER = '1';
+
+/**
  * 軽自動車のブロック番号。
  *
  * 軽自動車の券面QRは **QR1つがブロック1つ**に対応しており、値がQRをまたがない。
@@ -172,41 +188,12 @@ function success<T>(data: T): ParseResult<T> {
 }
 
 /**
- * 指定位置のフィールドを、前後の空白だけ落として取り出す。
- *
- * プレースホルダ（`-`）をそのまま返すため、「値が無い」ことと
- * 「そもそもフィールドが空」であることを区別できる。
- */
-function readRawField(fields: readonly string[], index: number): string {
-  return (fields[index] ?? '').trim();
-}
-
-/**
  * 指定位置のフィールドを取り出す。前後の空白を落とし、
  * プレースホルダ（`-`）は「値なし」として空文字に倒す。
  */
 function readField(fields: readonly string[], index: number): string {
-  const value = readRawField(fields, index);
+  const value = (fields[index] ?? '').trim();
   return PLACEHOLDER_PATTERN.test(value) ? '' : value;
-}
-
-/**
- * 登録状態（ナンバーあり / 抹消済み）を判定する。
- *
- * 抹消登録を受けた車両の書類（登録識別情報等通知書 / 自動車検査証返納証明書）には
- * ナンバーが無く、券面QRでは**プレースホルダで埋められている**という前提で判定する。
- *
- * 判定に使うのは「プレースホルダであること」であって、「空であること」ではない。
- * 読み取りに失敗して値が落ちただけの場合を抹消済みと取り違えると、ナンバーの無い
- * 車両情報のまま登録されてしまうため、両者は区別しなければならない。
- * フィールドが空のケースはスキーマ検証で `INVALID_FIELD` として弾かれる。
- *
- * @remarks
- * 抹消済み車両の実機サンプルはまだ入手できておらず、**この判定基準は仮説**である
- * （`PROGRESS.md` の未解決の課題を参照）。実物が手に入り次第、検証すること。
- */
-function detectRegistrationStatus(rawPlateNumber: string): RegistrationStatus {
-  return PLACEHOLDER_PATTERN.test(rawPlateNumber) ? 'deregistered' : 'active';
 }
 
 /** パースに必要なブロックを取り出した結果 */
@@ -277,37 +264,94 @@ function extractKeiBlocks(
   });
 }
 
+/** 登録車のブロック。ヘッダは1項目（`2` や `1`）で、番号だけでは種類を特定できない */
+interface RegisteredBlock {
+  readonly header: string;
+  readonly body: string[];
+}
+
+/**
+ * 登録車の券面QRを、ブロックごとに組み立て直す。
+ *
+ * 登録車はブロックがQRをまたいで分割されており、単純に連結すると**ブロックの継ぎ目が
+ * 融合してしまう**（登録情報の末尾 `2` と次ブロックのヘッダ `2` が `22` になる）。
+ * そこでQRの境界を手がかりに、ブロックの区切りを保ったまま組み立てる。
+ *
+ * - 1桁の数字 + `/` で始まるQRは、新しいブロックの開始
+ * - `/` で始まるQRは、前のブロックの続き（直前のフィールドは完結している）
+ * - それ以外は、前のブロックの**最後のフィールドの途中**から続いている
+ *   （型式 `DAA` + `-NHP10` のように値が割れる）
+ */
+function collectRegisteredBlocks(segments: readonly string[]): RegisteredBlock[] {
+  const blocks: RegisteredBlock[] = [];
+
+  for (const segment of segments) {
+    const fields = segment.split(FIELD_SEPARATOR);
+
+    if (REGISTERED_BLOCK_START_PATTERN.test(segment)) {
+      blocks.push({ header: fields[0] ?? '', body: fields.slice(1) });
+      continue;
+    }
+
+    const current = blocks[blocks.length - 1];
+    // 先頭のQRがブロックの開始でない場合（読み取り漏れなど）は、置き場所が無いので捨てる
+    if (current === undefined) continue;
+
+    if (segment.startsWith(FIELD_SEPARATOR)) {
+      current.body.push(...fields.slice(1));
+      continue;
+    }
+
+    const lastIndex = current.body.length - 1;
+    if (lastIndex < 0) {
+      current.body.push(...fields);
+      continue;
+    }
+
+    current.body[lastIndex] = `${current.body[lastIndex] ?? ''}${fields[0] ?? ''}`;
+    current.body.push(...fields.slice(1));
+  }
+
+  return blocks;
+}
+
 /**
  * 登録車の券面QRから、必要なブロックを取り出す。
  *
- * 登録車はブロックがQRをまたいで分割されているため、全セグメントを連結してから
- * 位置で数える。連結で壊れるのはブロックの継ぎ目だけなので、
- * **車両情報は前から、登録情報は後ろから**数えれば影響を受けない。
+ * 登録車のブロックヘッダは番号を持たない（`2` や `1`）ため、番号では種類を特定できない。
+ * 代わりに**本体のフィールド数**で見分ける。車両情報は18項目、登録情報は5項目で、
+ * これは実機サンプルすべてで一致している。
+ *
+ * 通常の車検証は「車両情報 → 登録情報」の順だが、**登録識別情報等通知書では順序が逆**に
+ * なっていた。位置ではなくフィールド数で選ぶことで、順序が変わっても影響を受けない。
  */
 function extractRegisteredBlocks(
   segments: readonly string[],
 ): ParseResult<ExtractedBlocks> {
-  const fields = segments.join('').split(FIELD_SEPARATOR);
-  const headerLength = BLOCK_HEADER_LENGTH.registered;
+  const blocks = collectRegisteredBlocks(segments);
 
-  if (fields.length < headerLength + VEHICLE_BLOCK_BODY_LENGTH + REGISTRATION_BLOCK_LENGTH) {
+  const vehicleBlock = blocks.find((block) => block.body.length === VEHICLE_BLOCK_BODY_LENGTH);
+  const registrationBlock = blocks.find(
+    (block) => block.body.length === REGISTRATION_BLOCK_LENGTH,
+  );
+
+  if (vehicleBlock === undefined || registrationBlock === undefined) {
     return failure(
       'UNSUPPORTED_FORMAT',
       '電子車検証の券面QRとして解釈できません。券面のQRコードをすべて読み取ってください。',
     );
   }
 
-  const registrationBlock = fields.slice(-REGISTRATION_BLOCK_LENGTH);
-
   return success({
-    vehicleBlock: fields.slice(headerLength),
-    registrationBlock,
-    // 登録車の抹消（登録識別情報等通知書）は実機サンプル未入手。
-    // 軽自動車の返納証明書では抹消済みでもナンバーが入っていたため、
-    // 登録車でもこの判定はほとんど機能しない見込みだが、判断材料が他に無い
-    registrationStatus: detectRegistrationStatus(
-      readRawField(registrationBlock, REGISTRATION_BLOCK_INDEX.plateNumber),
-    ),
+    vehicleBlock: vehicleBlock.body,
+    registrationBlock: registrationBlock.body,
+    // 抹消済みの書類にのみ現れるヘッダの有無で判定する。
+    // 通常の車検証のブロックはすべて `2` で、`1` は現れない（実機サンプルで確認）
+    registrationStatus: blocks.some(
+      (block) => block.header === DEREGISTERED_BLOCK_HEADER,
+    )
+      ? 'deregistered'
+      : 'active',
   });
 }
 

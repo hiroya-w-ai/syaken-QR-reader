@@ -172,12 +172,50 @@ const SAMPLE_KEI_RETURN_2008: Sample = {
   },
 };
 
+/**
+ * 2016年初度登録の登録車の**登録識別情報等通知書**（抹消済み）。
+ *
+ * 通常の車検証とはブロックの構成・順序が異なることが、この実機サンプルで判明した。
+ *
+ * - **登録情報ブロックが先頭**に来て、車両情報ブロックは3つ目のQRから始まる。
+ *   通常の車検証（車両情報 → 登録情報）とは**順序が逆**
+ * - **ヘッダが `1` のブロックが2つ加わる**（通常の車検証はすべて `2`）。
+ *   1つは中身がすべて空、もう1つは車両番号・車台番号・通知書番号を持つ
+ * - 値がQRをまたいで分割される点は通常の車検証と同じ（`DAA` + `-NHP10`）
+ * - 車両情報ブロックの本体3項目目が `000000`。
+ *   通常の車検証は `999999`、軽の返納証明書は `270220` で、値は一定しない
+ */
+const SAMPLE_DEREGISTERED_2016: Sample = {
+  label: '2016年初度登録の登録車・登録識別情報等通知書（抹消済み・QR7つ）',
+  segments: [
+    '2/姫路　　５０１め９０１２',
+    '/1/NHP10-0000006/1NZ-1LM/2',
+    '2/-  /170530460/000000/1612/DAA',
+    '-NHP10/0069/-   /-   /0041/10/',
+    '096/2/0/I/0001/-    /161111/01',
+    '1//////',
+    '1/姫路　　５０１め９０１２/NHP10-0000006/T0000LN0000000',
+  ],
+  expected: {
+    vehicleCategory: 'registered',
+    registrationStatus: 'deregistered',
+    plateNumber: '姫路 501 め 9012',
+    chassisNumber: 'NHP10-0000006',
+    engineModel: '1NZ-1LM',
+    model: 'DAA-NHP10',
+    firstRegistrationYearMonth: '2016-12',
+    typeSpecificationNumber: '17053',
+    classificationNumber: '0460',
+  },
+};
+
 const SAMPLES = [
   SAMPLE_2023,
   SAMPLE_2011,
   SAMPLE_KEI_2019,
   SAMPLE_KEI_2024,
   SAMPLE_KEI_RETURN_2008,
+  SAMPLE_DEREGISTERED_2016,
 ];
 
 /** 任意のサンプルの一部を差し替えた入力を作る（異常系・モックデータ用） */
@@ -425,25 +463,51 @@ describe('軽自動車: 返納証明書のブロック構成', () => {
 });
 
 /**
- * 登録車の抹消（登録識別情報等通知書）。
+ * 登録車の登録識別情報等通知書（抹消済み）で判明した、通常の車検証との構成の違い。
  *
- * **実機サンプルは未入手。** 軽自動車の返納証明書では「抹消済みでもナンバーが入っている」
- * ことが分かったため、登録車でも同様である可能性が高く、**プレースホルダによる判定は
- * ほとんど機能しない見込み**である。それでも、ナンバーの項目がプレースホルダだったときに
- * 落ちないことと、読み取り失敗（空）を抹消と取り違えないことは担保しておく。
+ * 実機サンプル {@link SAMPLE_DEREGISTERED_2016} に基づく。
  */
-describe('登録車の抹消（実機サンプル未入手）', () => {
-  it('ナンバーがプレースホルダなら deregistered として扱う', () => {
-    const data = parseOrFail(withReplacementIn(SAMPLE_2023, '沖縄  ５０６れ１２３４', '-'));
+describe('登録車: 登録識別情報等通知書のブロック構成', () => {
+  it('登録情報ブロックが先頭でも、車両情報を取り出せる', () => {
+    // 通常の車検証は「車両情報 → 登録情報」の順だが、通知書では逆になっていた。
+    // 位置ではなく本体のフィールド数（18項目 / 5項目）で見分けている
+    const data = parseOrFail(SAMPLE_DEREGISTERED_2016.segments);
 
-    expect(data.vehicleCategory).toBe('registered');
-    expect(data.registrationStatus).toBe('deregistered');
-    expect(data.plateNumber).toBe('');
+    expect(data.model).toBe('DAA-NHP10');
+    expect(data.firstRegistrationYearMonth).toBe('2016-12');
+    expect(data.typeSpecificationNumber).toBe('17053');
   });
 
-  it('ナンバーが空でプレースホルダでもない場合は、抹消と見なさず INVALID_FIELD で失敗する', () => {
-    // 読み取りに失敗して値が落ちただけの場合を「抹消済み」と取り違えると、
-    // ナンバーの無い車両情報のまま登録されてしまう。両者は区別しなければならない
+  it('値がQRをまたいで割れていても連結できる', () => {
+    // 型式 `DAA` + `-NHP10`。ブロックの区切りを保ったまま組み立てる必要がある
+    const data = parseOrFail(SAMPLE_DEREGISTERED_2016.segments);
+
+    expect(data.model).toBe('DAA-NHP10');
+  });
+
+  it('抹消済みでも自動車登録番号は入っている', () => {
+    const data = parseOrFail(SAMPLE_DEREGISTERED_2016.segments);
+
+    expect(data.registrationStatus).toBe('deregistered');
+    expect(data.plateNumber).toBe('姫路 501 め 9012');
+  });
+
+  it('ヘッダが 1 のブロックを読み取っていなければ、通常の車検証として扱う', () => {
+    // 抹消の判定はヘッダ `1` のブロックの有無による。
+    // 券面のQRをすべて読み取ることが、種類を正しく判定する条件になっている
+    const withoutDeregistrationBlocks = SAMPLE_DEREGISTERED_2016.segments.filter(
+      (segment) => !segment.startsWith('1/'),
+    );
+
+    expect(parseOrFail(withoutDeregistrationBlocks)).toMatchObject({
+      ...SAMPLE_DEREGISTERED_2016.expected,
+      registrationStatus: 'active',
+    });
+  });
+
+  it('ナンバーが読み取れていない場合は INVALID_FIELD で失敗する', () => {
+    // 抹消済みでもナンバーは入っているため、空なら読み取りに失敗している。
+    // 欠けたまま登録されるより失敗させる方が安全（設計原則）
     const result = parseElectronicShaken(
       withReplacementIn(SAMPLE_2023, '沖縄  ５０６れ１２３４', ''),
     );
