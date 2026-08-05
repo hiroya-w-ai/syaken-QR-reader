@@ -147,8 +147,9 @@ pnpm build            # 全パッケージのビルド
 ```
 
 `typecheck` / `lint` / `test` / `build` は GitHub Actions（`.github/workflows/ci.yml`）でも
-push / PR ごとに流れる。**ただしカバー範囲は均一ではない**（`apps/web` にテストが無く、
-`packages/shaken-parser` に Lint が無い）。内訳は `ci.yml` 冒頭の表を参照。
+push / PR ごとに流れる。**ただしカバー範囲は均一ではない**（`apps/web` のテストは
+**純粋関数だけ**でコンポーネントには一切触れておらず、`packages/*` に Lint が無い）。
+内訳は `ci.yml` 冒頭の表を参照。
 実機でのカメラ読み取り・iframe 埋め込みは CI では代替できないので、引き続き手動で確認する。
 
 ## 変更の進め方
