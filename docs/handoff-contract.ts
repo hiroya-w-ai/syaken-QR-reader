@@ -73,8 +73,13 @@ export interface ShakenHandoffPayload {
   schemaVersion: number;
   vehicle: HandoffVehicle;
   meta: {
-    /** 読み取りに使った経路。複数の経路を混ぜた場合は複数入ります */
-    sources: HandoffSource[];
+    /**
+     * 読み取りに使った経路。複数の経路を混ぜた場合は複数入ります。
+     *
+     * 受け取ったものを書き換える必要は無いので `readonly` です
+     * （正の側の型と揃えてあります）。
+     */
+    sources: readonly HandoffSource[];
   };
 }
 
@@ -194,9 +199,13 @@ export function parseHandoffPayload(value: unknown): HandoffValidationResult {
     return { success: false, code: 'INVALID_PAYLOAD', issues };
   }
 
+  // 空かどうかは前後の空白を取り除いてから見ます。空白だけの値は「読み取れた」
+  // ようで実際には読み取れていないため、リーダー側も同じ条件で弾いています。
+  // なお**値そのものは正規化しません**（受け取ったオブジェクトをそのまま返します）。
+  // リーダーが送る値はパーサ側で正規化済みなので、判定だけを揃えてあります。
   const requireNonEmptyString = (key: keyof HandoffVehicle): void => {
     const field = vehicle[key];
-    if (typeof field !== 'string' || field.length === 0) {
+    if (typeof field !== 'string' || field.trim().length === 0) {
       issues.push(`vehicle.${key}: 空でない文字列である必要があります`);
     }
   };
@@ -213,7 +222,10 @@ export function parseHandoffPayload(value: unknown): HandoffValidationResult {
   // 取り違えると、誤った車両情報のまま登録されてしまう
   if (typeof vehicle.plateNumber !== 'string') {
     issues.push('vehicle.plateNumber: 文字列である必要があります');
-  } else if (vehicle.plateNumber.length === 0 && vehicle.registrationStatus !== 'deregistered') {
+  } else if (
+    vehicle.plateNumber.trim().length === 0 &&
+    vehicle.registrationStatus !== 'deregistered'
+  ) {
     issues.push('vehicle.plateNumber: 抹消済み以外では空にできません');
   }
 
