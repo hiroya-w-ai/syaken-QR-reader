@@ -25,12 +25,12 @@ interface Sample {
   /** この券面に対応する、利用者が申告するはずの書類の種類 */
   readonly declaredDocument: DocumentKind;
   /**
-   * パース結果の期待値（`rawSegments` を除く全項目）。
+   * パース結果の期待値（全項目）。
    *
    * `registrationStatus` は **{@link declaredDocument} を正しく申告したとき**の値。
    * 申告しなければ、抹消の証拠が無い券面は `unknown` になる。
    */
-  readonly expected: Omit<ElectronicShakenData, 'rawSegments'>;
+  readonly expected: ElectronicShakenData;
 }
 
 /**
@@ -315,6 +315,24 @@ function parseSample(sample: Sample): ElectronicShakenData {
   return parseOrFail(sample.segments, { declaredDocument: sample.declaredDocument });
 }
 
+/**
+ * パース結果に含まれる項目。**これがすべて**で、これ以外は返さない。
+ *
+ * `satisfies` を付けてあるので、型に存在しないキーを書くとコンパイルエラーになる。
+ * 逆に**項目が増えた**場合は、返り値との完全一致を見るテストが落ちて気付ける。
+ */
+const DATA_KEYS = [
+  'vehicleCategory',
+  'registrationStatus',
+  'plateNumber',
+  'chassisNumber',
+  'engineModel',
+  'model',
+  'firstRegistrationYearMonth',
+  'typeSpecificationNumber',
+  'classificationNumber',
+] as const satisfies readonly (keyof ElectronicShakenData)[];
+
 describe('normalizeQrSegments', () => {
   it('文字列単体を1要素の配列にする', () => {
     expect(normalizeQrSegments('DUMMY-QR-SEGMENT-1')).toEqual(['DUMMY-QR-SEGMENT-1']);
@@ -349,8 +367,18 @@ describe.each(SAMPLES)('実機サンプル: $label', (sample) => {
     expect(parseSample(sample)).toMatchObject(expected);
   });
 
-  it('読み取った生のQRテキストを読み取り順で保持する', () => {
-    expect(parseOrFail(segments).rawSegments).toEqual(segments);
+  it('読み取った生のQRテキストは返さない', () => {
+    // 生のQRテキストには所有者の氏名・住所が含まれる。呼び出し側は入力として
+    // 同じものを持っているので返す必要が無く、結果に混ぜると
+    // `console.log(result.data)` の一行で漏れる（CLAUDE.md 設計原則 2）
+    expect(parseOrFail(segments)).not.toHaveProperty('rawSegments');
+  });
+
+  it('返すのは決められた9項目だけ', () => {
+    // 生のQRテキストのような値が結果に紛れ込まないことを、`Omit` による規律ではなく
+    // **キーの集合を固定する**ことで担保する関門（CLAUDE.md 設計原則 2）。
+    // 項目を増やすときは、それが個人情報を含まないことを確認したうえでここを更新する。
+    expect(Object.keys(parseSample(sample)).sort()).toEqual([...DATA_KEYS].sort());
   });
 
   it('文字列を改行区切りで渡しても同じ結果になる', () => {
@@ -618,10 +646,8 @@ describe('読み取り順への非依存（登録車）', () => {
 
         expect(result.success).toBe(true);
         if (!result.success) return;
-        // `rawSegments` は読み取った順そのものなので比較から外す
-        const { rawSegments: _raw, ...fields } = result.data;
-        const { rawSegments: _expectedRaw, ...expectedFields } = expected;
-        expect(fields).toEqual(expectedFields);
+        // 読み取り順に依存する項目はもう返さないので、結果をまるごと比較できる
+        expect(result.data).toEqual(expected);
       }
     },
   );
@@ -1054,10 +1080,7 @@ describe('未検証の仕様', () => {
 });
 
 describe('validateElectronicShakenData', () => {
-  const validData: ElectronicShakenData = {
-    ...SAMPLE_2023.expected,
-    rawSegments: SAMPLE_2023.segments,
-  };
+  const validData: ElectronicShakenData = SAMPLE_2023.expected;
 
   it('妥当なデータを受け付ける', () => {
     const result = validateElectronicShakenData(validData);
@@ -1065,7 +1088,6 @@ describe('validateElectronicShakenData', () => {
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.data.chassisNumber).toBe('MXPK11-0000001');
-    expect(result.data.rawSegments).toEqual(SAMPLE_2023.segments);
   });
 
   it('必須項目が欠けていると INVALID_FIELD で失敗し、欠けた項目を issues に含める', () => {

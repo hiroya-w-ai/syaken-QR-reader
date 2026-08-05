@@ -208,6 +208,16 @@ export type ClassificationNumber = z.infer<typeof classificationNumberSchema>;
  *
  * 券面QRに含まれるのは車検証の一部の項目のみで、有効期間の満了する日などの
  * 詳細な記録事項はICタグおよび「自動車検査証記録事項」を参照する必要がある。
+ *
+ * **読み取った生のQRテキストはこの型に含めない**（CLAUDE.md 設計原則 2）。
+ * 券面QRには所有者の氏名・住所がそのまま入っており、結果に含めると
+ * `console.log(result.data)` や `JSON.stringify(result.data)` の一行で漏れる。
+ * 呼び出し側は**入力として同じデータを元から持っている**ので返す必要が無く、
+ * 正規化した形が要るなら {@link normalizeQrSegments} を直接呼べばよい。
+ * デバッグのために戻したくなったら、この型ではなく別の経路を用意すること。
+ *
+ * 実際に返す項目がここで定義したものだけであることは、
+ * `tests/parser.test.ts` の「返すのは決められた9項目だけ」で固定している。
  */
 export const electronicShakenDataSchema = z
   .object({
@@ -237,16 +247,6 @@ export const electronicShakenDataSchema = z
 
     /** 類別区分番号（券面QRの9桁コードの後半4桁） */
     classificationNumber: classificationNumberSchema,
-
-    /**
-     * 読み取った生のQRテキスト（デコード結果）を、読み取った順に保持したもの。
-     *
-     * 電子車検証の券面には複数のQRコードが印字され、1つのレコードが複数のQRに
-     * またがって分割されているため配列で保持する。仕様変更やパース失敗時の
-     * 原因調査に使えるよう、加工前の文字列をそのまま残す。
-     * 個人情報を含むため、サーバーへ送信・ログ出力してはならない（CLAUDE.md 設計原則 2）。
-     */
-    rawSegments: z.array(z.string()).readonly(),
   })
   .superRefine((data, ctx) => {
     // 登録番号が空なのは、読み取りに失敗している。

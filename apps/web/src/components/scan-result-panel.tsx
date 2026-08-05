@@ -46,7 +46,7 @@ import {
  */
 type QrFieldKey = Exclude<
   keyof ElectronicShakenData,
-  "rawSegments" | "vehicleCategory" | "registrationStatus"
+  "vehicleCategory" | "registrationStatus"
 >;
 
 interface FieldDefinition {
