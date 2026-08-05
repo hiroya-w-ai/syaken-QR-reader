@@ -10,15 +10,18 @@
 # **その script を持たないパッケージは黙ってスキップされる**。
 # 全ステップが緑でも、下表の ❌ は「実行されていない」だけで「問題が無い」ではない。
 #
-# | コマンド  | packages/shaken-parser | apps/web             |
-# | --------- | ---------------------- | -------------------- |
-# | typecheck | ✅ tsc --noEmit        | ✅ tsc --noEmit      |
-# | lint      | ❌ script 無し・素通り | ✅ ESLint            |
-# | test      | ✅ vitest              | ❌ script 無し・素通り |
-# | build     | ✅ 型定義のみ出力      | ✅ next build        |
+# | コマンド  | packages/shaken-parser | packages/handoff-contract | apps/web             |
+# | --------- | ---------------------- | ------------------------- | -------------------- |
+# | typecheck | ✅ tsc --noEmit        | ✅ tsc --noEmit           | ✅ tsc --noEmit      |
+# | lint      | ❌ script 無し・素通り | ❌ script 無し・素通り    | ✅ ESLint            |
+# | test      | ✅ vitest              | ✅ vitest                 | ❌ script 無し・素通り |
+# | build     | ✅ 型定義のみ出力      | ✅ 型定義のみ出力         | ✅ next build        |
 #
-# つまり **apps/web にはテストが無く、packages/shaken-parser には Lint が無い**。
+# つまり **apps/web にはテストが無く、2つの packages には Lint が無い**。
 # どちらも導入は別タスク。埋めたらこの表も更新すること。
+#
+# なお `docs/handoff-contract.ts`（接続先へ配るコピペ用スニペット）は、
+# どのパッケージにも属さないため **CI の対象外**。手元で確認すること。
 #
 # 実機でのカメラ読み取り・iframe 埋め込みの動作確認は CI では代替できない。
 # 引き続き手動で、結果は PROGRESS.md の「検証状況」に残す。

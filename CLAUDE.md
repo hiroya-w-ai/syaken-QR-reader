@@ -29,23 +29,31 @@ pnpm workspaces によるモノレポ。将来的にモバイルアプリ（Reac
 ```
 .
 ├── packages/
-│   └── shaken-parser/   # 電子車検証QRのパース・検証ロジック（Pure TypeScript）
+│   ├── shaken-parser/     # 電子車検証QRのパース・検証ロジック（Pure TypeScript）
+│   └── handoff-contract/  # 業務システムへの引き渡し契約と、その実行時検証
 └── apps/
-    └── web/             # Next.js (App Router) 製のWebアプリ
+    └── web/               # Next.js (App Router) 製のWebアプリ
 ```
 
 | パッケージ | 名前 | 役割 | 技術 |
 | --- | --- | --- | --- |
 | `packages/shaken-parser` | `@syaken/shaken-parser` | QRテキストのパース、型定義、Zodスキーマ | Pure TypeScript / Zod / Vitest |
-| `apps/web` | `@syaken/web` | UI、カメラ制御、車両登録フロー | Next.js 16 (App Router) / Tailwind CSS v4 / shadcn/ui / Lucide React |
+| `packages/handoff-contract` | `@syaken/handoff-contract` | `postMessage` の契約（ペイロードの型・版数・メッセージ形式）と Zod による実行時検証 | Pure TypeScript / Zod / Vitest |
+| `apps/web` | `@syaken/web` | UI、カメラ制御、業務システムへの引き渡し | Next.js 16 (App Router) / Tailwind CSS v4 / shadcn/ui / Lucide React |
+
+**外部との契約は `packages/handoff-contract` が正。** ペイロードの形・版数・メッセージの型を
+変えるときはここを直す。`apps/web` に残っているのは組み立てロジックと React フックだけで、
+契約そのものは持たない。接続先へは npm ではなく `docs/handoff-contract.ts`
+（コピペ用の写し）を配る。
 
 `apps/web` には create-next-app が生成した `AGENTS.md` があり、Next.js 16 の破壊的変更について
 `node_modules/next/dist/docs/` を参照するよう指示している。App Router 配下のコードを書く前に必ず確認する。
 
-### `packages/shaken-parser` はソース公開型の内部パッケージ
+### `packages/*` はソース公開型の内部パッケージ
 
+`packages/shaken-parser` と `packages/handoff-contract` は同じ構成で、
 `exports` が `src/index.ts` を指しており、実行コードのトランスパイルは各アプリのバンドラ
-（Next.js の Turbopack など）に任せる。事前ビルドなしで parser の変更が即座に反映される。
+（Next.js の Turbopack など）に任せる。事前ビルドなしで変更が即座に反映される。
 
 そのため以下の制約がある。
 
@@ -54,6 +62,8 @@ pnpm workspaces によるモノレポ。将来的にモバイルアプリ（Reac
 - `pnpm build` は JS を出力せず、外部参照用の型定義（`dist/*.d.ts`）のみを出力する。
 - 公開APIは `src/index.ts` からのみ export する。`apps/web` から `@syaken/shaken-parser/src/...`
   のような深いパスを直接 import しないこと。
+- DOM・ブラウザAPI・Node の組み込みモジュールに依存しないこと。`tsconfig.json` の
+  `lib` から DOM を外してあるので、型レベルで防げる。
 - 新しいアプリから利用する場合、そのバンドラでワークスペースパッケージのTSソースが
   トランスパイルされる設定になっているか確認する（`apps/web` では `next.config.ts` の
   `transpilePackages` に明示している）。

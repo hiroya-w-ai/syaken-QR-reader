@@ -239,7 +239,62 @@ Vercel で運用する場合は、環境変数を設定したうえで**再デ�
 
 ---
 
-## 5. セキュリティ上の注意
+## 5. 受け取ったデータを検証する
+
+**届いた JSON は必ず検証してから使うこと。** リーダーは信頼できる相手だが、
+検証を入れておくと「リーダーが更新された」「別のものが紛れ込んだ」「実装がずれた」を
+**フォームへ流し込む前に**切り分けられる。
+
+### TypeScript の場合: コピペ用のファイルがある
+
+[`handoff-contract.ts`](./handoff-contract.ts) を**そのまま自分のリポジトリへコピー**して
+使える。依存は無く（Zod も使っていない）、型定義と検証関数が入っている。
+
+```ts
+import { isReaderMessage, parseHandoffPayload } from './handoff-contract';
+
+window.addEventListener('message', (event) => {
+  if (event.origin !== READER_ORIGIN) return;   // ★必須
+  if (!isReaderMessage(event.data)) return;     // 無関係なメッセージを退ける
+  if (event.data.type !== 'shaken-reader:result') return;
+
+  const result = parseHandoffPayload(event.data.payload);
+  if (!result.success) {
+    // UNSUPPORTED_SCHEMA_VERSION なら「リーダーが新しい」、
+    // INVALID_PAYLOAD なら「形式が違う」。対応が違うので出し分ける
+    showError(result.code, result.issues);
+    return;
+  }
+  fillVehicleForm(result.payload.vehicle);
+});
+```
+
+**npm では配布していない。** 接続先が言語混在のため、install させるより
+1ファイルをコピーしてもらう方が確実という判断（リポジトリルートの `README.md`
+「配布方針」を参照）。`packages/handoff-contract` が正で、`docs/handoff-contract.ts` は
+その写しである。
+
+### TypeScript 以外の場合: 検証すべきことの一覧
+
+PHP / Rails / .NET などでは、次を自分の言語で実装する。上のファイルが実装の見本になる。
+
+- [ ] **`schemaVersion` が対応している版（現在 `2`）と一致するか。**
+      違えば**フォームへ流し込まず処理を止める**（§4 の履歴を参照）。
+      「形式が違う」のとは別のエラーとして扱う — 対応が違うため
+- [ ] **`vehicle` の9項目がすべて存在するか**（§4 の表）
+- [ ] **`plateNumber` が空でよいのは `registrationStatus === "deregistered"` のときだけ。**
+      それ以外で空なら読み取り失敗なので受け付けない
+- [ ] **`registrationStatus` が `"active"` / `"deregistered"` のいずれかか。**
+      `"unknown"` は届かない（届いたら実装がずれている）
+- [ ] **`vehicleCategory` が `"registered"` / `"light"` のいずれかか**
+- [ ] **`classificationNumber` を数値へ変換していないか。** 先頭の `0` に意味がある。
+      `typeSpecificationNumber` も同様に文字列のまま扱う
+- [ ] `firstRegistrationYearMonth` が `YYYY-MM` 形式か
+- [ ] 検証に失敗しても**例外で落とさず**、利用者に伝えて処理を止める
+
+---
+
+## 6. セキュリティ上の注意
 
 | 項目 | 内容 |
 | --- | --- |
@@ -252,7 +307,7 @@ Vercel で運用する場合は、環境変数を設定したうえで**再デ�
 
 ---
 
-## 6. 埋め込みが使えない場合
+## 7. 埋め込みが使えない場合
 
 業務システムの制約で iframe が使えない場合は、リダイレクト型（別画面でリーダーを開き、
 読み取り後に業務システムへ POST で戻す）を検討する。その際も次を守ること。
