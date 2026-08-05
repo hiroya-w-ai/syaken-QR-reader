@@ -30,30 +30,26 @@ import {
 import type { ReaderToParentMessage } from "@syaken/handoff-contract";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
+import { readAllowedParentOrigins } from "./allowed-origins";
 import type { HandoffTransport } from "./handoff";
 
 /**
  * 埋め込みを許可する親のオリジン。
  *
  * `NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS` にカンマ区切りで設定する。
- * `next.config.ts` の `frame-ancestors` も同じ変数を見ており、片方だけ設定した
- * 噛み合わない状態を作れないようにしている。
+ * **解釈（分割・正規化・不正値の切り捨て）は `./allowed-origins` に一本化してあり、
+ * `next.config.ts` の `frame-ancestors` も同じものを使う。** 末尾のスラッシュや
+ * パス付きの指定は正規化で吸収されるので、書式の違いで両者が噛み合わなくなることはない。
  *
  * 自分自身のオリジンは常に含める。組み込みの参考実装（`/embed-demo`）が
  * 自分自身を埋め込んで動作を確認できるようにするためで、同一オリジンなので
  * 攻撃者がそこに置くことはできない。
  */
 export function getAllowedParentOrigins(): readonly string[] {
-  // NEXT_PUBLIC_ 変数はビルド時に埋め込まれるため、静的に参照する必要がある
-  const raw = process.env.NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS ?? "";
+  const { origins } = readAllowedParentOrigins();
 
-  const configured = raw
-    .split(",")
-    .map((origin) => origin.trim())
-    .filter((origin) => origin.length > 0);
-
-  if (typeof window === "undefined") return configured;
-  return [window.location.origin, ...configured];
+  if (typeof window === "undefined") return origins;
+  return [window.location.origin, ...origins];
 }
 
 const NOOP_SUBSCRIBE = () => () => {};

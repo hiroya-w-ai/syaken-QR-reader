@@ -8,8 +8,10 @@ import { getAllowedParentOrigins } from "@/lib/embed";
  * この関数は**どのオリジンからの埋め込み・メッセージを受け付けるかを決める
  * セキュリティ境界**にあたる。判定を誤ると、悪意あるサイトがこの画面を埋め込んで
  * 利用者に車検証を読み取らせ、データを取得できてしまう。
- * CSP の `frame-ancestors`（`next.config.ts`）が二重防御になっているが、
- * 両者は同じ環境変数を読むので、片方の解釈が壊れれば両方壊れる。
+ * CSP の `frame-ancestors`（`next.config.ts`）が二重防御になっている。
+ * **両者は解釈を `src/lib/allowed-origins.ts` で共有している**ので、
+ * 片方だけ書式のゆれを吸収する、といった食い違いは起きない
+ * （解釈の規則そのものは `allowed-origins.test.ts` で固定してある）。
  *
  * ## このテストが固定していないこと（重要）
  *
@@ -142,6 +144,48 @@ describe("getAllowedParentOrigins（window がある = ブラウザ側）", () =
     setEnv("https://a.example.com");
 
     expect(getAllowedParentOrigins()).not.toContain("https://evil.example.com");
+  });
+});
+
+describe("getAllowedParentOrigins（書式のゆれを吸収する）", () => {
+  /**
+   * 解釈の規則そのものは `allowed-origins.test.ts` で固定してある。
+   * ここで見るのは、**セキュリティ境界の入口である `getAllowedParentOrigins()` が
+   * その正規化を通しているか**（`event.origin` は正規化済みのオリジンなので、
+   * 素の設定値と照合すると噛み合わない）。
+   */
+  it("末尾スラッシュ付きで設定しても event.origin と照合できる形になる", () => {
+    stubWindow(SELF_ORIGIN);
+    setEnv("https://a.example.com/");
+
+    expect(getAllowedParentOrigins()).toContain("https://a.example.com");
+  });
+
+  it("パス付きで設定しても origin に丸められる", () => {
+    stubWindow(SELF_ORIGIN);
+    setEnv("https://a.example.com/vehicles/new");
+
+    expect(getAllowedParentOrigins()).toEqual([
+      SELF_ORIGIN,
+      "https://a.example.com",
+    ]);
+  });
+
+  it("解釈できない値は落ちるが、他の指定は生き残る", () => {
+    stubWindow(SELF_ORIGIN);
+    setEnv("example.com,https://a.example.com");
+
+    expect(getAllowedParentOrigins()).toEqual([
+      SELF_ORIGIN,
+      "https://a.example.com",
+    ]);
+  });
+
+  it("解釈できない値しか無ければ、自分自身だけになる（許可は広がらない）", () => {
+    stubWindow(SELF_ORIGIN);
+    setEnv("example.com,*");
+
+    expect(getAllowedParentOrigins()).toEqual([SELF_ORIGIN]);
   });
 });
 
