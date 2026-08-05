@@ -6,6 +6,8 @@ import {
   EMBED_PROTOCOL_VERSION,
   HANDOFF_SCHEMA_VERSION,
   HANDOFF_SOURCES,
+  PARENT_MESSAGE_TYPE,
+  READER_MESSAGE_TYPES,
   handoffRegistrationStatusSchema,
   handoffVehicleSchema,
   isReaderMessage,
@@ -15,6 +17,7 @@ import type {
   HandoffSource,
   HandoffValidationErrorCode,
   HandoffVehicle,
+  ReceivedReaderMessage,
   ShakenHandoffPayload,
 } from '../src/index';
 
@@ -27,6 +30,7 @@ import {
 import type {
   HandoffSource as SnippetHandoffSource,
   HandoffVehicle as SnippetHandoffVehicle,
+  ReceivedReaderMessage as SnippetReceivedReaderMessage,
   RegistrationStatus as SnippetRegistrationStatus,
   ShakenHandoffPayload as SnippetShakenHandoffPayload,
   VehicleCategory as SnippetVehicleCategory,
@@ -76,17 +80,36 @@ import { SAMPLES } from './fixtures';
 /*  1. 型が一致していること（コンパイル時）                                   */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * ## なぜ `toEqualTypeOf` なのか（`toMatchTypeOf` や代入では足りない）
+ *
+ * `toEqualTypeOf` が見ているのは**代入可能性ではなく型の同一性**である。ここが要で、
+ * 代入可能性で判定していると **プロパティに付いた `readonly` の差を取りこぼす**。
+ * TypeScript では `{ readonly a: number }` と `{ a: number }` は相互に代入可能だからである
+ * （`readonly T[]` → `T[]` のような**配列型そのもの**の `readonly` は別で、これは代入不可）。
+ *
+ * `toEqualTypeOf` なら両方とも捕まる。2026-08-06 に写しの `chassisNumber` へ
+ * `readonly` を足して `pnpm typecheck` が赤くなることを確認済み。
+ * **判定を「相互に代入可能か」へ緩めないこと。**
+ */
 describe('型の一致（落ちるのは pnpm typecheck）', () => {
-  it('HandoffVehicle が相互に代入可能', () => {
+  it('HandoffVehicle の型が同一', () => {
     // 片方向だけでは、項目の欠落か余剰のどちらかしか捕まえられない。
     // `toEqualTypeOf` は両方向を見る
     expectTypeOf<SnippetHandoffVehicle>().toEqualTypeOf<HandoffVehicle>();
     expectTypeOf<HandoffVehicle>().toEqualTypeOf<SnippetHandoffVehicle>();
   });
 
-  it('ShakenHandoffPayload が相互に代入可能', () => {
+  it('ShakenHandoffPayload の型が同一', () => {
     expectTypeOf<SnippetShakenHandoffPayload>().toEqualTypeOf<ShakenHandoffPayload>();
     expectTypeOf<ShakenHandoffPayload>().toEqualTypeOf<SnippetShakenHandoffPayload>();
+  });
+
+  it('ReceivedReaderMessage の型が同一', () => {
+    // ペイロードの型だけを見ていると**封筒**（メッセージの型と版数）のずれを見逃す。
+    // 実際 2026-08-06 まで、写しの側にだけ `readonly` が無かった
+    expectTypeOf<SnippetReceivedReaderMessage>().toEqualTypeOf<ReceivedReaderMessage>();
+    expectTypeOf<ReceivedReaderMessage>().toEqualTypeOf<SnippetReceivedReaderMessage>();
   });
 
   it('取りうる値の型が一致している', () => {
@@ -237,6 +260,19 @@ const CASES: readonly ParityCase[] = [
     value: broken((p) => { delete (p as Partial<MutablePayload>).schemaVersion; }),
     expected: INVALID,
   },
+  {
+    // `typeof NaN === 'number'` なので、素朴な `typeof` の判定は通してしまう。
+    // 正は Zod の `z.number()` で弾くため、写しが `typeof` だけだとここで割れる
+    // （`postMessage` の構造化複製は `NaN` をそのまま運ぶので実際に届きえる）
+    label: '版が NaN',
+    value: broken((p) => { p.schemaVersion = Number.NaN; }),
+    expected: INVALID,
+  },
+  {
+    label: '版が Infinity',
+    value: broken((p) => { p.schemaVersion = Number.POSITIVE_INFINITY; }),
+    expected: INVALID,
+  },
 
   /* --- ペイロードがそもそもオブジェクトでない --- */
   { label: 'null', value: null, expected: INVALID },
@@ -365,12 +401,36 @@ interface MessageCase {
   readonly expected: boolean;
 }
 
+/**
+ * メッセージの型は**正の `READER_MESSAGE_TYPES` から導出する**
+ * （`VEHICLE_KEYS` や `VEHICLE_CATEGORIES` と同じ書き方）。
+ * 手で並べていると、正にメッセージ型が増えたときに写しが古いまま緑になる。
+ *
+ * **この導出で見えるのは片方向だけである。** 写しは自分のメッセージ型の一覧を
+ * export していない（接続先に見せる必要が無いため）ので、突き合わせられるのは
+ *
+ * - ✅ **正に型が増えたのに写しが追随していない** … 導出したケースが写しで false になる
+ * - ❌ **写しにだけ余分な型がある** … 検出できない
+ *
+ * 後者を捕まえるには写し側も一覧を export する必要があるが、接続先に不要なものを
+ * 見せることになるので採っていない。**完全な突き合わせだと思わないこと。**
+ * 型のユニオン（上の「`ReceivedReaderMessage` の型が同一」）は両方向を見ているので、
+ * 余分な型が**型として**足された場合はそちらが捕まえる。
+ */
 const MESSAGE_CASES: readonly MessageCase[] = [
-  { label: 'ready', value: { type: 'shaken-reader:ready', protocolVersion: 1 }, expected: true },
-  { label: 'connected', value: { type: 'shaken-reader:connected', protocolVersion: 1 }, expected: true },
+  /* --- 正が定義しているメッセージ型（すべてリーダー由来と判定される） --- */
+  ...READER_MESSAGE_TYPES.map((type) => ({
+    label: `${type}`,
+    value: { type, protocolVersion: EMBED_PROTOCOL_VERSION },
+    expected: true,
+  })),
   {
     label: 'result（payload つき）',
-    value: { type: 'shaken-reader:result', protocolVersion: 1, payload: BASE_PAYLOAD },
+    value: {
+      type: 'shaken-reader:result',
+      protocolVersion: EMBED_PROTOCOL_VERSION,
+      payload: BASE_PAYLOAD,
+    },
     expected: true,
   },
   {
@@ -381,12 +441,23 @@ const MESSAGE_CASES: readonly MessageCase[] = [
   },
   { label: 'protocolVersion が無い', value: { type: 'shaken-reader:ready' }, expected: false },
   { label: 'protocolVersion が文字列', value: { type: 'shaken-reader:ready', protocolVersion: '1' }, expected: false },
+  {
+    // schemaVersion と同じ理屈。`typeof` だけの判定だと写しが通してしまう
+    label: 'protocolVersion が NaN',
+    value: { type: 'shaken-reader:ready', protocolVersion: Number.NaN },
+    expected: false,
+  },
+  {
+    label: 'protocolVersion が Infinity',
+    value: { type: 'shaken-reader:ready', protocolVersion: Number.POSITIVE_INFINITY },
+    expected: false,
+  },
   { label: 'type が無い', value: { protocolVersion: 1 }, expected: false },
   { label: '知らない type', value: { type: 'shaken-reader:hello', protocolVersion: 1 }, expected: false },
   {
     // 親から子へのメッセージ。リーダー由来ではない
-    label: 'init（親からのメッセージ）',
-    value: { type: 'shaken-reader:init', protocolVersion: 1 },
+    label: `${PARENT_MESSAGE_TYPE}（親からのメッセージ）`,
+    value: { type: PARENT_MESSAGE_TYPE, protocolVersion: EMBED_PROTOCOL_VERSION },
     expected: false,
   },
   { label: '無関係なメッセージ（拡張機能など）', value: { type: 'webpackHotUpdate', data: [] }, expected: false },
