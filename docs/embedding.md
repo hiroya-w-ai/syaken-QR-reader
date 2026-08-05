@@ -42,6 +42,49 @@ NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS=https://example.co.jp,https://staging.example
 Vercel で運用する場合は、環境変数を設定したうえで**再デプロイ**が必要
 （`NEXT_PUBLIC_` 変数はビルド時に埋め込まれるため）。
 
+### よくある設定ミスと症状
+
+**接続当日はここを最初に見る。** 下の表は 2026-08-06 に、リーダー（`localhost:3000`）を
+別オリジンの親（`localhost:3001`）から実際に埋め込んで確かめた結果である
+（検証用のページは `tools/embed-harness/`）。
+
+| 設定 | 何が起きるか | どこに出るか |
+| --- | --- | --- |
+| 正しい（`http://localhost:3001`） | iframe が表示され、`ready → init → connected` が成立する | リーダー画面に **「送信先: `<オリジン>`」** が出る |
+| **末尾のスラッシュ**（`http://localhost:3001/`） | **iframe は表示されるが、送信できない**。`init` を送っても `connected` が返らない | **コンソールには何も出ない。** リーダー画面に「埋め込み元との接続が確立していません。読み取りはできますが、送信できません。」（赤字） |
+| **スキーム違い**（`https://` と `http://` の取り違え） | iframe がブロックされ、白紙になる | コンソールに CSP 違反（下記） |
+| **ポートの省略**（`http://localhost`） | 同上。既定ポート（80 / 443）とみなされるため、非標準ポートの相手とは一致しない | 同上 |
+| 未設定 / 空 | 同上（`frame-ancestors 'self'` だけになる） | 同上 |
+| カンマ区切りで複数 | **記載したオリジンすべてから埋め込める**。前後の空白は無視される | — |
+
+ブロックされたときにコンソールへ出るのは、次の2行。
+
+```text
+Framing 'http://localhost:3000/' violates the following Content Security Policy
+directive: "frame-ancestors 'self' http://localhost:3001". The request has been blocked.
+
+GET http://localhost:3000/ net::ERR_BLOCKED_BY_RESPONSE
+```
+
+**この `frame-ancestors ...` の中身が、リーダーに実際に設定されている値**である。
+`curl -sI <リーダーのURL> | grep -i content-security-policy` でも同じものが読める。
+設定したはずの値が入っていなければ、**再デプロイされていない**（`NEXT_PUBLIC_` 変数は
+ビルド時に埋め込まれる）。
+
+#### 末尾のスラッシュだけは、症状が他と違う
+
+他の書式ミスは CSP でブロックされて**すぐ分かる**が、**末尾のスラッシュだけは
+iframe が普通に表示される**。リーダーは動き、QRも読めるので、
+「送信」を押すまで気付けない。
+
+CSP の `frame-ancestors` はパスを見ないので `http://localhost:3001/` でも通るのに対し、
+`event.origin`（`http://localhost:3001`）との照合は文字列の完全一致で、
+スラッシュ1つで落ちるため。同じ環境変数を使っていても、この2箇所は解釈が違う。
+
+**見分け方**: リーダー画面の上部に「送信先: …」が出ていれば一致している。
+赤字の「埋め込み元との接続が確立していません」が出ていれば、
+**CSP は通ったが `event.origin` で弾かれている** — つまり書式が惜しい。
+
 ---
 
 ## 2. 業務システム側の実装

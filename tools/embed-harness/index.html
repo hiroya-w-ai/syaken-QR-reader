@@ -1,0 +1,266 @@
+<!doctype html>
+<!--
+  電子車検証リーダーを「別オリジンから」埋め込んで確かめるための検証用ページ。
+  業務システムの代役なので、素の HTML + JavaScript だけで書いてある（React を使わない）。
+  用途と使い方は同じディレクトリの README.md を参照。
+-->
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <title>埋め込み検証ハーネス（業務システムの代役）</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 0;
+        padding: 16px;
+        background: #f6f7f9;
+        color: #111;
+      }
+      h1 {
+        font-size: 16px;
+        margin: 0 0 8px;
+      }
+      .meta {
+        font-size: 12px;
+        color: #555;
+        margin: 0 0 12px;
+      }
+      .cols {
+        display: flex;
+        gap: 16px;
+        align-items: flex-start;
+        flex-wrap: wrap;
+      }
+      .panel {
+        background: #fff;
+        border: 1px solid #d7dbe0;
+        border-radius: 8px;
+        padding: 12px;
+        flex: 1 1 380px;
+        min-width: 320px;
+      }
+      .panel h2 {
+        font-size: 13px;
+        margin: 0 0 8px;
+      }
+      pre {
+        font-size: 11px;
+        line-height: 1.5;
+        margin: 0;
+        white-space: pre-wrap;
+        word-break: break-all;
+        max-height: 340px;
+        overflow: auto;
+      }
+      iframe {
+        width: 100%;
+        height: 720px;
+        border: 0;
+        background: #fff;
+      }
+      .ok {
+        color: #0a7d32;
+      }
+      .ng {
+        color: #b3261e;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>埋め込み検証ハーネス（業務システムの代役）</h1>
+    <p class="meta">
+      このページのオリジン: <code id="parent-origin"></code> ／ リーダー:
+      <code id="reader-origin"></code>
+      <br />
+      リーダーのオリジンは <code>?reader=http://localhost:3000</code> で切り替えられます。
+    </p>
+
+    <div class="cols">
+      <div class="panel" style="flex: 2 1 560px">
+        <h2>&lt;iframe&gt;（リーダー）</h2>
+        <!--
+          docs/embedding.md §2「iframe を置く」のサンプルそのまま。
+          src だけ検証用に差し替えている（allow="camera" は必須）。
+        -->
+        <iframe
+          id="shaken-reader"
+          src="about:blank"
+          allow="camera"
+          style="width: 100%; height: 720px; border: 0"
+        ></iframe>
+      </div>
+
+      <div class="panel">
+        <h2>やり取りの記録</h2>
+        <pre id="log">（まだ何も届いていません）</pre>
+      </div>
+
+      <div class="panel">
+        <h2>受け取った vehicle（§2 のサンプル経路）</h2>
+        <pre id="form">（未受信）</pre>
+      </div>
+
+      <div class="panel">
+        <h2>parseHandoffPayload() の判定（§5 のサンプル経路）</h2>
+        <pre id="validation">（未受信）</pre>
+      </div>
+    </div>
+
+    <script type="module">
+      /* ====================================================================
+         ここから下は「業務システム側の実装」を模したもの。
+         docs/embedding.md のサンプルコードを可能な限りそのまま貼ってある。
+         サンプルから手を入れた箇所には [ハーネス] と印を付けている。
+         ==================================================================== */
+
+      // docs/embedding.md §5 のとおり。拡張子だけ、ブラウザで直接読むため .js にしてある
+      // （中身は docs/handoff-contract.ts を serve.mjs が型除去したもの）
+      import { isReaderMessage, parseHandoffPayload } from "./handoff-contract.js";
+
+      /* -- 検証ハーネス側の道具（業務システムなら自前の画面・ロガーに当たる） -- */
+
+      const logEl = document.getElementById("log");
+      const formEl = document.getElementById("form");
+      const validationEl = document.getElementById("validation");
+
+      /** 画面と window.__harness の両方に記録する（CDP から読めるようにするため） */
+      const harness = { log: [], vehicle: null, validation: null, errors: [] };
+      window.__harness = harness;
+
+      function log(line) {
+        harness.log.push(line);
+        logEl.textContent = harness.log.join("\n");
+      }
+
+      /** §2 / §5 のサンプルが呼び出す前提の関数。引数の形が違うので可変長で受ける */
+      function showError(...args) {
+        harness.errors.push(args);
+        log("✗ showError: " + args.map((a) => JSON.stringify(a)).join(" / "));
+      }
+
+      /** 同上。本来は自分のフォームへ流し込む */
+      function fillVehicleForm(vehicle) {
+        harness.vehicle = vehicle;
+        formEl.textContent = JSON.stringify(vehicle, null, 2);
+      }
+
+      /* -- [ハーネス] 検証の都合で必要な設定（業務システムでは定数で足りる） -- */
+
+      const params = new URLSearchParams(location.search);
+      const readerOrigin = params.get("reader") ?? "http://localhost:3000";
+      document.getElementById("parent-origin").textContent = location.origin;
+      document.getElementById("reader-origin").textContent = readerOrigin;
+
+      /** [ハーネス] 届いたものを全部残す。§2 のサンプルはオリジンで弾くので、その前段に置く */
+      window.addEventListener("message", (event) => {
+        const type =
+          typeof event.data === "object" && event.data !== null
+            ? String(event.data.type)
+            : typeof event.data;
+        log(`← ${type}  (origin: ${event.origin})`);
+      });
+
+      /* ====================================================================
+         docs/embedding.md §2「メッセージを受け取る」— そのまま
+         （READER_ORIGIN の値だけ、上の設定から取るようにしてある）
+         ==================================================================== */
+
+      const READER_ORIGIN = readerOrigin; // [ハーネス] 本来は定数を直書きする
+      const frame = document.getElementById("shaken-reader");
+
+      // このシステムが対応しているペイロードの版。§4 の履歴を見て決める
+      const SUPPORTED_SCHEMA_VERSION = 2;
+
+      window.addEventListener("message", (event) => {
+        // ★必須: リーダー以外からのメッセージは一切扱わない
+        if (event.origin !== READER_ORIGIN) return;
+
+        const message = event.data;
+        if (typeof message !== "object" || message === null) return;
+
+        switch (message.type) {
+          case "shaken-reader:ready":
+            // リーダーの読み込みが完了した。ハンドシェイクを開始する
+            frame.contentWindow.postMessage(
+              { type: "shaken-reader:init", protocolVersion: 1 },
+              READER_ORIGIN, // ★"*" を使わない
+            );
+            log("→ shaken-reader:init"); // [ハーネス]
+            break;
+
+          case "shaken-reader:connected":
+            // ハンドシェイク成立。以降 result が届きうる
+            log("✓ ハンドシェイク成立"); // [ハーネス]
+            break;
+
+          case "shaken-reader:result": {
+            // 読み取った車両情報
+            const payload = message.payload;
+
+            // ★必須: 知らない版のペイロードはフォームへ流し込まない。
+            //   schemaVersion が上がるのは「受け取り側が壊れる変更」が入ったときなので、
+            //   黙って進むと誤ったデータのまま登録されうる（§4 の履歴を参照）
+            if (payload.schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
+              showError(
+                "リーダーのデータ形式（v" +
+                  payload.schemaVersion +
+                  "）に、この画面（v" +
+                  SUPPORTED_SCHEMA_VERSION +
+                  "対応）が追いついていません。システム担当者へ連絡してください。",
+              );
+              return;
+            }
+
+            // ここで自分のフォームへ流し込む
+            fillVehicleForm(payload.vehicle);
+            break;
+          }
+        }
+      });
+
+      /* ====================================================================
+         docs/embedding.md §5「受け取ったデータを検証する」— そのまま
+         （import 文は ESM の決まりで上へ移してある）
+         ==================================================================== */
+
+      window.addEventListener("message", (event) => {
+        if (event.origin !== READER_ORIGIN) return; // ★必須
+        if (!isReaderMessage(event.data)) return; // 無関係なメッセージを退ける
+        if (event.data.type !== "shaken-reader:result") return;
+
+        const result = parseHandoffPayload(event.data.payload);
+        if (!result.success) {
+          // UNSUPPORTED_SCHEMA_VERSION なら「リーダーが新しい」、
+          // INVALID_PAYLOAD なら「形式が違う」。対応が違うので出し分ける
+          showError(result.code, result.issues);
+          return;
+        }
+        fillVehicleForm(result.payload.vehicle);
+      });
+
+      /* -- [ハーネス] §5 の判定結果を画面に出す -- */
+
+      window.addEventListener("message", (event) => {
+        if (event.origin !== READER_ORIGIN) return;
+        if (!isReaderMessage(event.data)) return;
+        if (event.data.type !== "shaken-reader:result") return;
+
+        const result = parseHandoffPayload(event.data.payload);
+        harness.validation = result;
+        validationEl.innerHTML = "";
+        const line = document.createElement("span");
+        line.className = result.success ? "ok" : "ng";
+        line.textContent = result.success
+          ? "✓ parseHandoffPayload(): success"
+          : `✗ ${result.code}\n${result.issues.join("\n")}`;
+        validationEl.append(line);
+        harness.payload = event.data.payload;
+      });
+
+      // [ハーネス] iframe の読み込みはリスナーを張り終えてから始める
+      // （ready を取りこぼさないようにするため。実システムでは src を直書きでよい）
+      frame.src = READER_ORIGIN + "/";
+      log(`iframe を ${READER_ORIGIN}/ で読み込み開始`);
+    </script>
+  </body>
+</html>
