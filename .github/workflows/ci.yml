@@ -43,8 +43,25 @@
 # つまり **2つの packages には Lint が無く、apps/web の画面側にはテストが無い**。
 # どちらも導入は別タスク。埋めたらこの表も更新すること。
 #
-# なお `docs/handoff-contract.ts`（接続先へ配るコピペ用スニペット）は、
-# どのパッケージにも属さないため **CI の対象外**。手元で確認すること。
+# ■ 接続先へ配る写し（docs/handoff-contract.ts）は CI で守られている
+#
+# TypeScript の接続先がコピーして使う実質的な配布物で、正は
+# packages/handoff-contract。写しである以上、正を変えたときに黙って古くなる。
+# packages/handoff-contract/tests/docs-snippet.test.ts が写しを import して
+# 突き合わせており、次がずれると赤くなる。
+#
+#   - 型（HandoffVehicle / ShakenHandoffPayload の相互代入）→ typecheck
+#   - 版数（SUPPORTED_SCHEMA_VERSION / PROTOCOL_VERSION）  → test
+#   - 取りうる値の集合（車両区分 / 登録状態 / sources）      → test
+#   - 振る舞い（同じ入力に対する parseHandoffPayload の判定）→ test
+#   - isReaderMessage() の判定                              → test
+#
+# import したことで、どの tsconfig の include にも入っていなかった
+# docs/handoff-contract.ts が typecheck の対象にもなった。
+#
+# **守られていないのは docs/embedding.md（散文の手順書）**。こちらは
+# 版数の地雷テスト（tests/version.test.ts）のコメントが更新を促すだけで、
+# 内容の一致は誰も検査していない。引き続き人が突き合わせること。
 #
 # 実機でのカメラ読み取り・iframe 埋め込みの動作確認は CI では代替できない。
 # 引き続き手動で、結果は PROGRESS.md の「検証状況」に残す。
