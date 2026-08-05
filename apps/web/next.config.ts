@@ -1,15 +1,31 @@
 import type { NextConfig } from "next";
 
+import { readAllowedParentOrigins } from "./src/lib/allowed-origins";
+
 /**
  * 埋め込みを許可する親のオリジン。
  *
- * `src/lib/embed.ts` と同じ環境変数を見ている。片方だけ設定しても機能しないよう、
- * 意図的に同一の変数にしている。
+ * **解釈は `src/lib/allowed-origins.ts` に一本化してある。**
+ * `src/lib/embed.ts`（`event.origin` の検証）も同じものを使うので、
+ * 「CSP は通るのに `event.origin` で弾かれる」という食い違いは起きない。
  */
-const allowedParentOrigins = (process.env.NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS ?? "")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter((origin) => origin.length > 0);
+const { origins: allowedParentOrigins, invalid } = readAllowedParentOrigins();
+
+/**
+ * 解釈できなかった値は**ビルドログで知らせる**。
+ *
+ * 黙って落とすと「相手が埋め込めない」という安全側の失敗になるが、
+ * 症状（白紙 + CSP 違反）から設定の書き損じには辿り着きにくい。
+ * 人が見るのはビルドログなので、ここで出すのが一番効く。
+ */
+if (invalid.length > 0) {
+  console.warn(
+    `\n⚠ NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS: オリジンとして解釈できない値を無視しました\n` +
+      invalid.map((value) => `    ${value}\n`).join("") +
+      `  スキームから書いてください（例: https://example.co.jp）。\n` +
+      `  無視された相手は、この画面を <iframe> に埋め込めません。\n`,
+  );
+}
 
 /**
  * 誰がこの画面を `<iframe>` に埋め込めるか。
