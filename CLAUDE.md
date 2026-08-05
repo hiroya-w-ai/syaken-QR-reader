@@ -121,6 +121,23 @@ push / PR ごとに流れる。**ただしカバー範囲は均一ではない**
 `packages/shaken-parser` に Lint が無い）。内訳は `ci.yml` 冒頭の表を参照。
 実機でのカメラ読み取り・iframe 埋め込みは CI では代替できないので、引き続き手動で確認する。
 
+## 変更の進め方
+
+**`main` への直接 push はできない**（ruleset「CI Check」）。次の流れで進める。
+
+```bash
+git switch -c <branch>     # main で直接コミットしない
+# 変更 → コミット
+git push -u origin <branch>
+gh pr create               # PR を作ると CI（pull_request トリガー）が走る
+# verify が緑になったらマージ
+```
+
+- `verify` が緑でないとマージできない。ブランチが `main` より古い場合も通らないため、
+  その時は `main` を取り込んでから push し直す
+- 承認は0人でよいので、1人でもそのままマージできる
+- force-push と `main` の削除は禁止されている
+
 `getUserMedia`（カメラ）はセキュアコンテキストでしか動かない。
 
 - **PCで確認する場合**: `pnpm dev` で `http://localhost:3000`。localhost はセキュアコンテキスト扱いなので、
