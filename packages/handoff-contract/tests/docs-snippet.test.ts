@@ -245,10 +245,30 @@ const CASES: readonly ParityCase[] = [
     expected: OK,
   },
 
-  /* --- 知らない版 --- */
-  { label: '版が 1（古い）', value: broken((p) => { p.schemaVersion = 1; }), expected: UNSUPPORTED },
-  { label: '版が 3（新しい）', value: broken((p) => { p.schemaVersion = 3; }), expected: UNSUPPORTED },
-  { label: '版が 99', value: broken((p) => { p.schemaVersion = 99; }), expected: UNSUPPORTED },
+  /* ---
+    知らない版。
+
+    **版は正の `HANDOFF_SCHEMA_VERSION` から導出する。** 数字を直書きすると、
+    版を上げたときに「対応している版」と衝突して、**写しは何もずれていないのに
+    このテストが赤くなる**（例: `3` を直書きしたまま版を 3 へ上げると、
+    正も写しも成功を返すのに UNSUPPORTED を期待してしまう）。
+    乖離を知らせるための赤が、版を上げるたびの誤報になっては意味が無い。
+  --- */
+  {
+    label: `版が ${HANDOFF_SCHEMA_VERSION - 1}（1つ古い）`,
+    value: broken((p) => { p.schemaVersion = HANDOFF_SCHEMA_VERSION - 1; }),
+    expected: UNSUPPORTED,
+  },
+  {
+    label: `版が ${HANDOFF_SCHEMA_VERSION + 1}（1つ新しい）`,
+    value: broken((p) => { p.schemaVersion = HANDOFF_SCHEMA_VERSION + 1; }),
+    expected: UNSUPPORTED,
+  },
+  {
+    label: `版が ${HANDOFF_SCHEMA_VERSION + 97}（大きく離れている）`,
+    value: broken((p) => { p.schemaVersion = HANDOFF_SCHEMA_VERSION + 97; }),
+    expected: UNSUPPORTED,
+  },
   {
     // 版を読めなければ「知らない版」ではなく「壊れている」。両者は対応が違う
     label: '版が文字列（版として読めない）',
