@@ -19,8 +19,11 @@
  *
  * ## 対応している版
  *
- * - `schemaVersion`（ペイロードの構造）: **2**
- * - `protocolVersion`（やり取りの手順）: **1**
+ * - `schemaVersion`（ペイロードの構造）: {@link SUPPORTED_SCHEMA_VERSION}
+ * - `protocolVersion`（やり取りの手順）: {@link PROTOCOL_VERSION}
+ *
+ * **ここに数字を直書きしないこと。** 突き合わせのテストが見ているのは
+ * export された定数だけなので、直書きするとその値だけが黙って古くなります。
  */
 
 /* -------------------------------------------------------------------------- */
@@ -83,11 +86,19 @@ export interface ShakenHandoffPayload {
   };
 }
 
-/** リーダーから届くメッセージ。`payload` は検証前なので `unknown` です */
+/**
+ * リーダーから届くメッセージ。`payload` は検証前なので `unknown` です。
+ *
+ * 受け取ったものを書き換える必要は無いので `readonly` です（正の側の型と揃えてあります）。
+ */
 export type ReceivedReaderMessage =
-  | { type: 'shaken-reader:ready'; protocolVersion: number }
-  | { type: 'shaken-reader:connected'; protocolVersion: number }
-  | { type: 'shaken-reader:result'; protocolVersion: number; payload: unknown };
+  | { readonly type: 'shaken-reader:ready'; readonly protocolVersion: number }
+  | { readonly type: 'shaken-reader:connected'; readonly protocolVersion: number }
+  | {
+      readonly type: 'shaken-reader:result';
+      readonly protocolVersion: number;
+      readonly payload: unknown;
+    };
 
 /* -------------------------------------------------------------------------- */
 /*  検証                                                                      */
@@ -130,6 +141,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * 版数として読める値かを判定します。
+ *
+ * `typeof value === 'number'` だけでは **`NaN` と `Infinity` を通してしまう**。
+ * 正の側は Zod の `z.number()` で、これらを数値として扱いません
+ * （`postMessage` の構造化複製は `NaN` をそのまま運ぶので、実際に届きえます）。
+ */
+function isVersionNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
  * 受け取ったメッセージがリーダー由来の形かを判定します。
  *
  * **ペイロードの中身までは見ません**（それは `parseHandoffPayload` の仕事）。
@@ -138,7 +160,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function isReaderMessage(value: unknown): value is ReceivedReaderMessage {
   if (!isRecord(value)) return false;
-  if (typeof value.protocolVersion !== 'number') return false;
+  if (!isVersionNumber(value.protocolVersion)) return false;
 
   return (
     value.type === 'shaken-reader:ready' ||
@@ -176,7 +198,7 @@ export function parseHandoffPayload(value: unknown): HandoffValidationResult {
     return { success: false, code: 'INVALID_PAYLOAD', issues: ['ペイロードがオブジェクトではありません'] };
   }
 
-  if (typeof value.schemaVersion !== 'number') {
+  if (!isVersionNumber(value.schemaVersion)) {
     return { success: false, code: 'INVALID_PAYLOAD', issues: ['schemaVersion: 数値ではありません'] };
   }
 

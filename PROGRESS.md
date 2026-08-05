@@ -12,8 +12,9 @@
   （`docs/handoff-contract.ts`）が揃っている。検証は GitHub Actions で自動化し、
   ブランチ保護で「赤いまま main に入らない」ところまで固めた。生のQRテキストは
   型から削除済みで、個人情報の混入は規律ではなく型で防いでいる。
-  **配布物の写しが正からずれたら CI で赤くなる**ようになり、実装とドキュメントが
-  黙ってずれる経路は `docs/embedding.md`（散文の手順書）だけになった。
+  **配布物の写しが正からずれたら CI で赤くなる**ようになり（メッセージ型・
+  版数・型・振る舞いまで。突き合わせ自体に空いていた穴も 2026-08-06 に塞いだ）、
+  実装とドキュメントが黙ってずれる経路は `docs/embedding.md`（散文の手順書）だけになった。
   **こちらから進められる作業は、接続の相手が要るものと実機サンプル待ちのものだけ**
   （テストの残りを除く）
 - **次にやること**
@@ -91,7 +92,7 @@
 | `pnpm install --frozen-lockfile` | ✅ OK | lockfile が `package.json` と一致（lockfileVersion 9.0） |
 | `pnpm typecheck` | ✅ OK | parser / contract / web ともにエラーなし。**`docs/handoff-contract.ts` も対象に入った** |
 | `pnpm lint` | ✅ OK | `apps/web` の ESLint（**`packages/*` は script 無しで素通り**） |
-| `pnpm test` | ✅ OK | **343 passed / 3 todo**（parser 170 + handoff-contract 143 + **web 30**）。web は純粋関数のみ（画面は1行も実行されない） |
+| `pnpm test` | ✅ OK | **349 passed / 3 todo**（parser 170 + handoff-contract 149 + **web 30**）。web は純粋関数のみ（画面は1行も実行されない） |
 | `pnpm build` | ✅ OK | parser（型定義出力）→ web（Turbopack）の順。全ルート `○ (Static)` |
 
 GitHub 上で緑になること、**わざと壊せば赤くなること**の両方を確認済み（2026-08-05、PR #1。
@@ -127,6 +128,7 @@ GitHub 上で緑になること、**わざと壊せば赤くなること**の両
 | **契約とパーサの整合が型で守られていること** | ✅ OK | `handoffVehicleSchema` の項目を削ると `TS1360`、余分な項目（`ownerName`）を足すと `TS2353` になることを確認（確認後に削除） |
 | **壊れたペイロードが弾かれること** | ✅ OK | `/embed-demo` に `schemaVersion` 欠落 / 項目欠落 / 版 99 / `registrationStatus: unknown` / 無関係なメッセージを流し込み、すべて弾かれることを確認（2026-08-05） |
 | **写しの乖離検出が効くこと** | ✅ OK | `docs/handoff-contract.ts` を一時的に壊し、項目の削除 → `typecheck`、版数 → `test`、**検証条件を緩める → `test`**、型エラー → `typecheck` が落ちることを確認（2026-08-06。すべて復元済み） |
+| **写しの乖離検出の穴を塞いだこと** | ✅ OK | メッセージ型（封筒）が突き合わせ対象に無く、写しの `ReceivedReaderMessage` が `readonly` 抜きのまま緑だった。対象に追加し、`ReceivedReaderMessage` の `readonly` を外す → `typecheck`、`HandoffVehicle` のプロパティに `readonly` を足す → `typecheck`、`protocolVersion` / `schemaVersion` の有限数チェックを外す → `test` が落ちることを確認（2026-08-06。すべて復元済み） |
 | **`schemaVersion` の分岐（受け取り側）** | ✅ OK | `/embed-demo` に v99 を投げると流し込まれず警告になる。v2 は従来どおり表示される |
 | **iframe 内でのカメラ権限** | ✅ OK | `allow="camera"` で iframe 内でも読み取りできることを確認。**iframe 方式の成立が確定** |
 | 車検証の種類の判別 | ✅ OK | 実機サンプル**6台**（登録車2・軽2・軽の返納証明書1・登録車の通知書1）で4パターンとも確認 |
@@ -146,6 +148,7 @@ GitHub 上で緑になること、**わざと壊せば赤くなること**の両
 
 **全文は [`docs/worklog/`](docs/worklog/) に月別で置いてある。** 以下は索引（新しいものが上）。
 
+- 2026-08-06 — [乖離を検出する仕組みを入れた直後に、その仕組みの穴が見つかった](docs/worklog/2026-08.md#2026-08-06--乖離を検出する仕組みを入れた直後にその仕組みの穴が見つかった)
 - 2026-08-06 — [接続先へ配る写しが正からずれたら CI で落ちるようにした](docs/worklog/2026-08.md#2026-08-06--接続先へ配る写しが正からずれたら-ci-で落ちるようにした)
 - 2026-08-05 — [`apps/web` にテスト基盤を入れ、純粋関数から固めた](docs/worklog/2026-08.md#2026-08-05--appsweb-にテスト基盤を入れ純粋関数から固めた)
 - 2026-08-05 — [`PROGRESS.md` が 2405行 / 193KB まで肥大化したので分割した](docs/worklog/2026-08.md#2026-08-05--progressmd-が-2405行--193kb-まで肥大化したので分割した)

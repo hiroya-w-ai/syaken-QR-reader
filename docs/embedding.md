@@ -289,6 +289,8 @@ PHP / Rails / .NET などでは、次を自分の言語で実装する。上の�
 - [ ] **`vehicleCategory` が `"registered"` / `"light"` のいずれかか**
 - [ ] **`classificationNumber` を数値へ変換していないか。** 先頭の `0` に意味がある。
       `typeSpecificationNumber` も同様に文字列のまま扱う
+- [ ] **`typeSpecificationNumber` が5桁の数字、`classificationNumber` が4桁の数字か。**
+      桁数を見ないと、数値化して先頭の `0` が落ちた値（`0007` → `7`）を素通りさせてしまう
 - [ ] `firstRegistrationYearMonth` が `YYYY-MM` 形式か
 - [ ] 検証に失敗しても**例外で落とさず**、利用者に伝えて処理を止める
 
