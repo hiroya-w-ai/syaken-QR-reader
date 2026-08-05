@@ -21,9 +21,12 @@ describe('版数の固定（変更時にドキュメントの更新を促すた�
     // ここを変えたら、同じ作業の中で次を更新すること。
     //   - docs/embedding.md §4「受け取るデータ」のサンプルJSON
     //   - docs/embedding.md §4 の schemaVersion の履歴表
-    //   - apps/web/src/app/embed-demo/page.tsx の SUPPORTED_SCHEMA_VERSION
-    // docs/handoff-contract.ts（接続先へ配るコピペ用スニペット）は
-    // docs-snippet.test.ts が突き合わせているので、忘れれば自動で赤くなる。
+    //   - docs/embedding.md §5「TypeScript 以外の場合」の1つ目（現在 `2`）
+    // 手を入れなくてよいもの:
+    //   - docs/handoff-contract.ts（接続先へ配る写し）… docs-snippet.test.ts が
+    //     突き合わせているので、忘れれば自動で赤くなる
+    //   - apps/web/src/app/embed-demo/page.tsx … 版を直接持たず、契約が返す
+    //     UNSUPPORTED_SCHEMA_VERSION で分岐しているだけ
     expect(HANDOFF_SCHEMA_VERSION).toBe(2);
   });
 
