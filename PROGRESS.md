@@ -54,7 +54,7 @@
 | 21 | **iframe 埋め込み連携の実装** | ✅ 通しで検証済み | ハンドシェイク → 読み取り → `result` 送達まで確認。**iframe 内のカメラ権限も OK** |
 | 22 | **受け取り側の参考実装（`/embed-demo`）** | ✅ 完了 | 自分自身を埋め込んで動作確認できる。流用先が写して使える見本。`schemaVersion` の分岐も含む |
 | 27 | **受け取り側手順書（`docs/embedding.md`）を実装と一致させた** | ✅ 完了 | 9項目・`schemaVersion` 2・`plateNumber` 空の条件を明記。4パターンで実物と突き合わせ済み |
-| 28 | **CI（GitHub Actions）の導入** | ✅ 完了 | push / PR で typecheck → lint → test → build。Node は `.node-version`（22）でローカルと共通 |
+| 28 | **CI（GitHub Actions）の導入** | ✅ GitHub 上で検証済み | push / PR で typecheck → lint → test → build。緑（1分7秒）と**赤になること**の両方を確認。Node は `.node-version`（22）でローカルと共通 |
 | 29 | ブランチ保護（CI 必須化） | ⬜ 未着手 | GitHub の設定画面での操作。**ユーザーが実施する** |
 | 13 | git リポジトリ初期化 | ✅ 完了 | private リポジトリ `hiroya-w-ai/syaken-QR-reader` |
 | 14 | **Vercel へのデプロイ** | ✅ 完了 | push ごとに自動デプロイ。実機検証はこの公開環境で行っている |
@@ -89,6 +89,15 @@
 | `pnpm lint` | ✅ OK | `apps/web` の ESLint（**parser は script 無しで素通り**） |
 | `pnpm test` | ✅ OK | 155 passed / 3 todo（**`apps/web` は script 無しで素通り**） |
 | `pnpm build` | ✅ OK | parser（型定義出力）→ web（Turbopack）の順。全ルート `○ (Static)` |
+
+**GitHub 上で実行済み**（2026-08-05、PR #1）。`verify` ジョブが **1分7秒**で緑。
+Node は `.node-version` から **22.23.1**、pnpm は `packageManager` から **10.15.1** が
+選ばれていることをログで確認した（runner のプリインストール版 v11.19.0 から切り替わっている）。
+
+**赤くなることも確認済み。** テストの期待値をわざと1つ壊した一時コミットを push すると、
+`pnpm test` ステップで**38秒で失敗**し、`4 failed` と差分の中身がログに出た。
+取り消したあと同じ sha で緑に戻ることも確認している（この一時コミットは main に残していない）。
+「緑になった」だけでは、実は何も検査していない状態と区別が付かないため。
 
 上記はローカルの **Node 22.23.2**（`.node-version` と同じ版）でも通ることを確認済み。
 
@@ -200,7 +209,24 @@ CI を 22 に固定すると「CI は緑だがローカルでは落ちる」（�
 - `typecheck` ✅ / `lint` ✅ / `test` ✅ 155 passed / 3 todo / `build` ✅ 全ルート `○ (Static)`
 
 ワークフローの YAML は構文と構造を機械的に検証済み（ジョブ・ステップ・入力の並び）。
-**GitHub 上での実行確認は別途行う**（workflow は push しないと動かない）。
+
+**GitHub 上でも確認した。** 一時ブランチ `ci/setup` を push して PR #1 を作り、
+実際に走らせた。
+
+| 確認 | 結果 |
+| --- | --- |
+| 緑になる | ✅ `verify` が **1分7秒**（キャッシュ無しの初回） |
+| 使われた Node | ✅ **22.23.1** — `.node-version` から解決 |
+| 使われた pnpm | ✅ **10.15.1** — `packageManager` から解決（runner の v11.19.0 から切り替わった） |
+| **赤くなる** | ✅ テストの期待値を1つ壊すと `pnpm test` で **38秒で失敗**。`4 failed` と差分がログに出た |
+
+**赤の確認をしたのは、「緑になった」だけでは実は何も検査していない状態と
+区別が付かないため。** 壊した一時コミットは取り消し、同じ sha で緑に戻ることまで見てから
+main へ取り込んでいる（main の履歴には残していない）。
+
+`push` トリガーを `main` に絞っているため、**一時ブランチへの push だけでは CI は起動しない**。
+今回は PR を作って `pull_request` トリガーで走らせた。今後もブランチで確認したい場合は
+同じ手順になる。
 
 #### 残っていること
 
