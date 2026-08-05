@@ -30,6 +30,11 @@ import type { HandoffTransport, ShakenHandoffPayload } from "./handoff";
  * メッセージの型や意味を変えたときに上げる。ペイロードの構造は
  * {@link ShakenHandoffPayload} 側の `schemaVersion` が持つので、こちらは
  * **やり取りの手順**の版数になる。
+ *
+ * **この値を変えたら `docs/embedding.md` §2「メッセージを受け取る」の
+ * サンプルコードと §3「やり取りの流れ」も同じ作業の中で更新すること。**
+ * あの文書は受け取り側の唯一の手順書で、ずれると業務システム側が
+ * 誤った実装をすることになる。
  */
 export const EMBED_PROTOCOL_VERSION = 1;
 

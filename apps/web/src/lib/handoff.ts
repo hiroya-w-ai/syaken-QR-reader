@@ -25,6 +25,11 @@ import type {
  *   **`plateNumber` が空文字になりうる**ようになった（抹消済み車両にはナンバーが無い）。
  *   「必ず値がある」と仮定していた受け取り側は壊れるため、追加だけだがバージョンを上げる
  *
+ * **この値を変えたら `docs/embedding.md` §4「受け取るデータ」の
+ * サンプルJSON・`schemaVersion` の履歴表も同じ作業の中で更新すること。**
+ * あの文書は受け取り側の唯一の手順書で、ずれるとこちらで塞いだ不具合が向こうで再発する
+ * （実際 2026-08-02 に `2` へ上げた際、文書が `1` のまま取り残された）。
+ *
  * @remarks
  * パーサの `registrationStatus` に `unknown`（抹消かどうか判断できない）が加わったが、
  * **バージョンは 2 のまま据え置いている**。`unknown` はアプリ内部の中間状態で、
@@ -85,7 +90,14 @@ export function isConfirmed(
   return data.registrationStatus !== "unknown";
 }
 
-/** パース結果から、引き渡し用のペイロードを組み立てる */
+/**
+ * パース結果から、引き渡し用のペイロードを組み立てる。
+ *
+ * **送る項目を増減したら `docs/embedding.md` §4 のサンプルJSONも同じ作業の中で
+ * 更新すること。** ここが受け取り側から見える形そのもので、あのサンプルは
+ * この関数の出力と一致していることを前提に読まれる。
+ * 受け取り側が壊れる変更なら {@link HANDOFF_SCHEMA_VERSION} も上げる。
+ */
 export function buildHandoffPayload(
   data: ConfirmedShakenData,
   sources: readonly HandoffSource[],

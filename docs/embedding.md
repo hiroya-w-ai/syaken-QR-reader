@@ -36,8 +36,8 @@ NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS=https://example.co.jp,https://staging.example
 
 | 場所 | 役割 |
 | --- | --- |
-| `next.config.ts` | CSP `frame-ancestors` で、埋め込めるサイトを制限する |
-| `src/lib/embed.ts` | 親から届くメッセージの `event.origin` を検証する |
+| `apps/web/next.config.ts` | CSP `frame-ancestors` で、埋め込めるサイトを制限する |
+| `apps/web/src/lib/embed.ts` | 親から届くメッセージの `event.origin` を検証する |
 
 Vercel で運用する場合は、環境変数を設定したうえで**再デプロイ**が必要
 （`NEXT_PUBLIC_` 変数はビルド時に埋め込まれるため）。
@@ -67,6 +67,9 @@ Vercel で運用する場合は、環境変数を設定したうえで**再デ�
   const READER_ORIGIN = "https://reader.example.com";
   const frame = document.getElementById("shaken-reader");
 
+  // このシステムが対応しているペイロードの版。§4 の履歴を見て決める
+  const SUPPORTED_SCHEMA_VERSION = 2;
+
   window.addEventListener("message", (event) => {
     // ★必須: リーダー以外からのメッセージは一切扱わない
     if (event.origin !== READER_ORIGIN) return;
@@ -87,14 +90,44 @@ Vercel で運用する場合は、環境変数を設定したうえで**再デ�
         // ハンドシェイク成立。以降 result が届きうる
         break;
 
-      case "shaken-reader:result":
-        // 読み取った車両情報。ここで自分のフォームへ流し込む
-        fillVehicleForm(message.payload.vehicle);
+      case "shaken-reader:result": {
+        // 読み取った車両情報
+        const payload = message.payload;
+
+        // ★必須: 知らない版のペイロードはフォームへ流し込まない。
+        //   schemaVersion が上がるのは「受け取り側が壊れる変更」が入ったときなので、
+        //   黙って進むと誤ったデータのまま登録されうる（§4 の履歴を参照）
+        if (payload.schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
+          showError(
+            "リーダーのデータ形式（v" +
+              payload.schemaVersion +
+              "）に、この画面（v" +
+              SUPPORTED_SCHEMA_VERSION +
+              "対応）が追いついていません。システム担当者へ連絡してください。",
+          );
+          return;
+        }
+
+        // ここで自分のフォームへ流し込む
+        fillVehicleForm(payload.vehicle);
         break;
+      }
     }
   });
 </script>
 ```
+
+### 想定より新しい版が来たら
+
+**無視して先へ進めない。** `schemaVersion` が上がるのは、既存の受け取り側が壊れる
+変更が入ったときだけ（項目が増えるだけなら上げない）。上のサンプルのように
+**利用者に知らせて処理を止める**のが基本で、`vehicle` を部分的に使うのは避ける。
+
+実例として、版 `1` → `2` では `plateNumber` が空文字になりうるようになった。
+版を見ずに「必ず値がある」前提のまま流し込むと、**ナンバーの無い車両が空欄のまま登録される**。
+
+古い版が来た場合（リーダー側のデプロイが古い）も同じ扱いでよい。
+どちらも「片方の更新が止まっている」という運用上の問題で、黙って続行すべきではない。
 
 ---
 
@@ -114,35 +147,95 @@ Vercel で運用する場合は、環境変数を設定したうえで**再デ�
 備えて子から声をかけるためで、**このメッセージは内容を持たない**ので情報は漏れない。
 車両情報を載せるメッセージは、検証済みのオリジンにしか送らない。
 
+### `protocolVersion` と `schemaVersion` は別物
+
+バージョンが2つ出てくるが、指しているものが違う。**`protocolVersion` は上の4行の
+やり取りの手順**（メッセージの型と順序）の版数で、すべてのメッセージに付く。
+**`schemaVersion` は `result` に載るペイロードの構造**（`vehicle` にどんな項目が
+あるか）の版数で、`payload` の中にだけ入る。読み取れる項目が増減しても手順は
+変わらないので別々に管理しており、実際 `schemaVersion` が `2` になった今も
+`protocolVersion` は `1` のままである。受け取り側が日常的に見るのは
+**`schemaVersion` の方**（§4）で、`protocolVersion` は `init` にそのまま
+書いておけばよい。
+
+| | 定義 | 何の版数か | どこに載るか |
+| --- | --- | --- | --- |
+| `protocolVersion` | `EMBED_PROTOCOL_VERSION`（`apps/web/src/lib/embed.ts`） | やり取りの手順 | すべてのメッセージ |
+| `schemaVersion` | `HANDOFF_SCHEMA_VERSION`（`apps/web/src/lib/handoff.ts`） | ペイロードの構造 | `result` の `payload` の中 |
+
 ---
 
 ## 4. 受け取るデータ
 
 ```jsonc
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "vehicle": {
-    "plateNumber": "沖縄 500 あ 1234",   // 自動車登録番号（正規化済み）
-    "chassisNumber": "ABC12-0000001",     // 車台番号
-    "model": "DBA-ABC12",                 // 型式
-    "engineModel": "1AB",                 // 原動機の型式
+    "vehicleCategory": "registered",         // 車両区分（registered / light）
+    "registrationStatus": "active",          // 登録状態（active / deregistered）
+    "plateNumber": "沖縄 500 あ 1234",       // 自動車登録番号（正規化済み）
+    "chassisNumber": "ABC12-0000001",        // 車台番号
+    "model": "DBA-ABC12",                    // 型式
+    "engineModel": "1AB",                    // 原動機の型式
     "firstRegistrationYearMonth": "2014-10", // 初度登録年月（ISO 8601）
-    "typeSpecificationNumber": "12345",   // 型式指定番号（5桁）
-    "classificationNumber": "0001"        // 類別区分番号（4桁・先頭の0に意味がある）
+    "typeSpecificationNumber": "12345",      // 型式指定番号（5桁）
+    "classificationNumber": "0001"           // 類別区分番号（4桁・先頭の0に意味がある）
   },
   "meta": {
-    "sources": ["camera"]                 // camera / photo / manual
+    "sources": ["camera"]                    // camera / photo / manual
   }
 }
 ```
 
-- **`schemaVersion` を必ず確認すること。** 項目が増減したときに上げる。
-  複数の業務システムを同時に更新することはできないため、受け取り側がバージョンで
-  分岐できるようにしてある。項目の追加だけなら無視して構わない
+`vehicle` は**この9項目**。実装は `apps/web/src/lib/handoff.ts` の
+`buildHandoffPayload()` で、上のJSONはその出力と一致している。
+
 - **生のQRテキストは含まれない。** 個人情報を含むうえ、登録に必要な値は
   パース済みの項目で足りるため（設計原則 2）
 - `classificationNumber` は**文字列**。先頭の `0` に意味があるので数値化しないこと
 - `meta.sources` は読み取り経路。不具合調査（「写真から読んだものだけ値がおかしい」等）に使える
+
+### 車両区分と登録状態
+
+先頭の2項目は券面から読み取った値ではなく、**リーダーがQRの構造から判定した分類**。
+取りうる値は次のとおりで、これ以外は来ない。
+
+| 項目 | 値 | 意味 |
+| --- | --- | --- |
+| `vehicleCategory` | `"registered"` | 登録車（運輸支局の登録を受ける、いわゆる乗用車） |
+| | `"light"` | 軽自動車（軽自動車検査協会の検査を受ける） |
+| `registrationStatus` | `"active"` | ナンバーあり（自動車検査証 / 自動車検査証記録事項） |
+| | `"deregistered"` | 抹消済み（登録識別情報等通知書 / 自動車検査証返納証明書） |
+
+**`registrationStatus` が、抹消済みの車両かどうかを判断できる唯一の手段。**
+ナンバーの有無では判定できない（抹消済みでも `plateNumber` に値が入っていることが
+実機サンプルで確認されている）。抹消車を現役車として登録してしまわないよう、
+受け取り側の業務要件に応じてこの値で分岐すること。
+
+なお、リーダー内部には「抹消かどうか判断できない」状態も存在するが、
+**それは引き渡されない**。確定した値だけが送られてくる。
+
+### `plateNumber` は空文字になりうる
+
+**`registrationStatus === "deregistered"` のときに限り**、`plateNumber` が
+空文字（`""`）で届くことがある。それ以外の項目、および `registrationStatus`
+が `"active"` のときの `plateNumber` は、必ず1文字以上の値が入っている
+（空ならリーダー側で読み取り失敗として扱われ、そもそも送られない）。
+
+`plateNumber` を必須項目として扱っている場合、抹消済み車両でバリデーションに
+掛かる。抹消済みなら空を許すようにしておくこと。
+
+### `schemaVersion` の履歴
+
+| 版 | 内容 |
+| --- | --- |
+| `1` | 初版 |
+| `2` | `vehicleCategory` / `registrationStatus` を追加。あわせて**`plateNumber` が空文字になりうる**ようになった（抹消済み車両）。「必ず値がある」と仮定していた受け取り側は壊れるため、追加だけだが版を上げた |
+
+**現行は `2`。** 版が上がるのは、このように**既存の受け取り側が壊れる変更**が
+入ったときだけで、項目が増えるだけなら上げない。複数の業務システムを同時に
+更新することはできないため、受け取り側がこの値で分岐できるようにしてある
+（§2 のサンプルコードを参照）。
 
 ---
 
@@ -167,5 +260,5 @@ Vercel で運用する場合は、環境変数を設定したうえで**再デ�
 - **POST で返す。GET（URLクエリ）は使わない**
 - 戻り先URL（`returnUrl`）は**許可リストで検証**する（オープンリダイレクト対策）
 
-引き渡しの実装は `src/lib/handoff.ts` の `HandoffTransport` 型に隔離してあるため、
+引き渡しの実装は `apps/web/src/lib/handoff.ts` の `HandoffTransport` 型に隔離してあるため、
 差し替えは1箇所で済む。
