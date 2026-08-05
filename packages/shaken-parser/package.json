@@ -2,6 +2,7 @@
   "name": "@syaken/shaken-parser",
   "version": "0.0.0",
   "private": true,
+  "license": "UNLICENSED",
   "description": "電子車検証（2023年1月導入）の券面QRコードをパースする純粋なTypeScriptライブラリ。DOM・ブラウザAPIに依存しない。",
   "type": "module",
   "main": "./src/index.ts",
