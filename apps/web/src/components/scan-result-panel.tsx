@@ -91,7 +91,7 @@ const QR_FIELD_KEYS = Object.keys(QR_FIELDS) as readonly QrFieldKey[];
 interface ScanResultPanelProps {
   /** パース結果 */
   readonly data: ElectronicShakenData;
-  /** 選択した書類と読み取り結果の食い違い。パーサが返したものをそのまま渡す */
+  /** パースは通ったが利用者に確認してほしいこと。パーサが返したものをそのまま渡す */
   readonly warnings?: readonly ParseWarning[];
   /** どの経路で読み取ったか。引き渡し先での監査に使う */
   readonly sources: readonly HandoffSource[];
@@ -177,8 +177,10 @@ export function ScanResultPanel({
       </div>
 
       {/*
-        選択した書類と読み取り結果の食い違い。抹消の証拠は券面を優先しているため
-        値そのものは正しいが、書類の取り違えに気付けるよう必ず見せる
+        パーサが返した警告。書類の取り違え（DOCUMENT_MISMATCH）と、QRの枚数が多くて
+        並び順を検証できなかったこと（ORDER_NOT_VERIFIED）のいずれも入りうる。
+        **コードで分岐せず、届いたものをそのまま並べる。** 分岐すると、パーサに
+        警告が増えたときに画面へ出ないまま埋もれる（メッセージ自体が説明になっている）
       */}
       {warnings.length > 0 && (
         <div
@@ -191,7 +193,7 @@ export function ScanResultPanel({
           />
           <div className="flex flex-col gap-1">
             <p className="text-sm font-medium text-destructive">
-              選択した書類と読み取り結果が一致しません
+              読み取り結果を確認してください
             </p>
             <ul className="flex list-disc flex-col gap-1 pl-4 text-xs text-muted-foreground">
               {warnings.map((warning) => (
@@ -199,7 +201,8 @@ export function ScanResultPanel({
               ))}
             </ul>
             <p className="text-xs text-muted-foreground">
-              上の内容はQRコードから読み取ったものです。書類の選択が正しいか確認してください。
+              上の内容はQRコードから読み取ったものです。券面と一致しているか、
+              書類の選択が正しいかを確認してください。
             </p>
           </div>
         </div>

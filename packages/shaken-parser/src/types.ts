@@ -314,8 +314,16 @@ export interface ParseError {
  * 警告の理由。
  *
  * - `DOCUMENT_MISMATCH`: 利用者が申告した書類と、読み取ったQRから判定した内容が食い違う
+ * - `ORDER_NOT_VERIFIED`: **QRの並び順を検証していない**。登録車は全順列を試して
+ *   読み取り順への依存を消しているが、枚数が上限を超えると総当たりを諦め、
+ *   読み取り順のまま1回だけ試す。値が途中で割れた候補（型式 `6AA-` など）を
+ *   黙って通しうるため、成功させたうえで利用者に確認を求める。
+ *
+ *   **`AMBIGUOUS_ORDER`（失敗）ではないのは、並べ替えても解消しないから。**
+ *   上限を超えると総当たり自体を行わないので、券面どおりに並べ直しても
+ *   検証は走らない。失敗させると、正しく並べて読んだQRまで読めなくなる
  */
-export const PARSE_WARNING_CODES = ['DOCUMENT_MISMATCH'] as const;
+export const PARSE_WARNING_CODES = ['DOCUMENT_MISMATCH', 'ORDER_NOT_VERIFIED'] as const;
 
 export const parseWarningCodeSchema = z.enum(PARSE_WARNING_CODES);
 
