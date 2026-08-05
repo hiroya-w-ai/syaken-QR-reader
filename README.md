@@ -98,11 +98,16 @@ iframe 埋め込みの方が組み込みも更新も容易なためです。
 
 - 実際の配布物は、`apps/web` を Vercel にデプロイした**iframe 埋め込み用の画面**です
 - **外部との契約は `postMessage` で渡すメッセージの形式**であり、
+  [`packages/handoff-contract`](packages/handoff-contract) が正です。
   `HANDOFF_SCHEMA_VERSION`（ペイロードの構造）と
   `EMBED_PROTOCOL_VERSION`（やり取りの手順）で版を管理しています
-- [`packages/shaken-parser`](packages/shaken-parser) は **モノレポ内部専用**です。
-  `private: true` で、`exports` が TypeScript のソースを直接指しているのは**意図的**で、
-  リポジトリ外から install しても動きません。事前ビルドなしで変更が即座に反映される利点を取っています
+- `packages/*` は **モノレポ内部専用**です。`private: true` で、`exports` が
+  TypeScript のソースを直接指しているのは**意図的**で、リポジトリ外から install しても
+  動きません。事前ビルドなしで変更が即座に反映される利点を取っています
+- **TypeScript の接続先には、install ではなくコピペで配ります。**
+  [`docs/handoff-contract.ts`](docs/handoff-contract.ts) が型定義と検証関数を含む
+  単一ファイルで、依存はありません。TypeScript 以外の接続先向けには、
+  検証すべきことの一覧を [`docs/embedding.md`](docs/embedding.md) §5 に置いています
 
 将来 TypeScript の業務システムからコアだけを使いたくなった場合に必要な作業は、
 `PROGRESS.md` の「コアの npm 配布は見送り」に残してあります。
@@ -116,6 +121,7 @@ pnpm workspaces によるモノレポです。
 | パッケージ | 役割 | 技術 |
 | --- | --- | --- |
 | [`packages/shaken-parser`](packages/shaken-parser) | QRテキストのパース、型定義、Zodスキーマ | Pure TypeScript / Zod / Vitest |
+| [`packages/handoff-contract`](packages/handoff-contract) | `postMessage` の契約（型・版数・メッセージ形式）と実行時検証 | Pure TypeScript / Zod / Vitest |
 | [`apps/web`](apps/web) | UI、カメラ制御、業務システムへの引き渡し | Next.js 16 (App Router) / Tailwind CSS v4 / shadcn/ui |
 
 パースロジックは `packages/shaken-parser` に閉じ込め、DOM・ブラウザAPIに依存させていません。
@@ -164,6 +170,7 @@ pnpm test      # テスト（Vitest）
 | --- | --- | --- |
 | [`README.md`](README.md) | 全体像・できること／できないこと | 全員 |
 | [`docs/embedding.md`](docs/embedding.md) | 業務システムへの組み込み手順 | 接続先の開発者 |
+| [`docs/handoff-contract.ts`](docs/handoff-contract.ts) | 型定義と検証関数（コピペ用・依存なし） | 接続先の開発者（TypeScript） |
 | [`CLAUDE.md`](CLAUDE.md) | 設計原則・構成・コマンド・規約 | 開発者 / AIエージェント |
 | [`PROGRESS.md`](PROGRESS.md) | 進捗・作業ログ・未解決の課題 | 開発者 |
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | CI のカバー範囲 | 開発者 |
