@@ -17,45 +17,20 @@
  * 3. **送信先の明示**: 車両情報を載せたメッセージの `targetOrigin` には、
  *    検証済みの具体的なオリジンだけを指定する（`"*"` は使わない）
  *
+ * メッセージの型・版数といった**契約そのものは `@syaken/handoff-contract`** にある。
+ * ここに置くのは、その契約をブラウザ上で動かすためのフック（DOM に依存する部分）だけ。
+ *
  * 親側の実装例は `docs/embedding.md` を参照。
  */
 
+import {
+  EMBED_PROTOCOL_VERSION,
+  isParentMessage,
+} from "@syaken/handoff-contract";
+import type { ReaderToParentMessage } from "@syaken/handoff-contract";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
-import type { HandoffTransport, ShakenHandoffPayload } from "./handoff";
-
-/**
- * メッセージのプロトコルバージョン。
- *
- * メッセージの型や意味を変えたときに上げる。ペイロードの構造は
- * {@link ShakenHandoffPayload} 側の `schemaVersion` が持つので、こちらは
- * **やり取りの手順**の版数になる。
- *
- * **この値を変えたら `docs/embedding.md` §2「メッセージを受け取る」の
- * サンプルコードと §3「やり取りの流れ」も同じ作業の中で更新すること。**
- * あの文書は受け取り側の唯一の手順書で、ずれると業務システム側が
- * 誤った実装をすることになる。
- */
-export const EMBED_PROTOCOL_VERSION = 1;
-
-/** 子（このアプリ）から親へ送るメッセージ */
-export type ReaderToParentMessage =
-  /** 読み込みが完了した。ハンドシェイクの開始を促す（内容を持たない） */
-  | { readonly type: "shaken-reader:ready"; readonly protocolVersion: number }
-  /** ハンドシェイクが成立した */
-  | { readonly type: "shaken-reader:connected"; readonly protocolVersion: number }
-  /** 読み取った車両情報 */
-  | {
-      readonly type: "shaken-reader:result";
-      readonly protocolVersion: number;
-      readonly payload: ShakenHandoffPayload;
-    };
-
-/** 親から子（このアプリ）へ送るメッセージ */
-export type ParentToReaderMessage = {
-  readonly type: "shaken-reader:init";
-  readonly protocolVersion: number;
-};
+import type { HandoffTransport } from "./handoff";
 
 /**
  * 埋め込みを許可する親のオリジン。
@@ -79,14 +54,6 @@ export function getAllowedParentOrigins(): readonly string[] {
 
   if (typeof window === "undefined") return configured;
   return [window.location.origin, ...configured];
-}
-
-/** 親から届いたメッセージが、扱ってよい形かを判定する */
-function isParentMessage(data: unknown): data is ParentToReaderMessage {
-  if (typeof data !== "object" || data === null) return false;
-
-  const { type } = data as { type?: unknown };
-  return type === "shaken-reader:init";
 }
 
 const NOOP_SUBSCRIBE = () => () => {};

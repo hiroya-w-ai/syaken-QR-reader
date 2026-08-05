@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
+    "@syaken/handoff-contract": "workspace:*",
     "@syaken/shaken-parser": "workspace:*",
     "@zxing/library": "^0.23.0",
     "class-variance-authority": "^0.7.1",

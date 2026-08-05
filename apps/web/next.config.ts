@@ -26,15 +26,14 @@ const frameAncestors = ["'self'", ...allowedParentOrigins].join(" ");
 
 const nextConfig: NextConfig = {
   /**
-   * `@syaken/shaken-parser` は TypeScript のソースをそのまま公開している
-   * ワークスペース内パッケージ（Just-in-Time package）。事前ビルドなしで
-   * parser の変更が即座に反映される。
+   * どちらも TypeScript のソースをそのまま公開しているワークスペース内パッケージ
+   * （Just-in-Time package）。事前ビルドなしで変更が即座に反映される。
    *
    * Next.js 16 の Turbopack はワークスペースパッケージを自動でトランスパイル
    * するため必須ではないが、ソース公開が前提であることを明示するために
    * 明示的に指定しておく（webpack ビルドや Pages Router へ切り替えた場合の保険）。
    */
-  transpilePackages: ["@syaken/shaken-parser"],
+  transpilePackages: ["@syaken/shaken-parser", "@syaken/handoff-contract"],
 
   headers() {
     return Promise.resolve([

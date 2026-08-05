@@ -31,12 +31,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import type {
+  HandoffSource,
+  ShakenHandoffPayload,
+} from "@syaken/handoff-contract";
 import {
   buildHandoffPayload,
   isConfirmed,
-  type HandoffSource,
   type HandoffTransport,
-  type ShakenHandoffPayload,
 } from "@/lib/handoff";
 
 /**

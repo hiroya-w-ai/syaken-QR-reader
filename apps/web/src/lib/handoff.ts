@@ -1,72 +1,26 @@
+import { HANDOFF_SCHEMA_VERSION } from "@syaken/handoff-contract";
+import type {
+  HandoffSource,
+  ShakenHandoffPayload,
+} from "@syaken/handoff-contract";
 import type {
   ElectronicShakenData,
   RegistrationStatus,
 } from "@syaken/shaken-parser";
 
 /**
- * 読み取った車検証データを、呼び出し側（業務システム）へ引き渡すための形。
+ * 読み取った車検証データを、呼び出し側（業務システム）へ引き渡すための処理。
  *
  * このアプリの役割は **QRの読み取りから引き渡しまで**で、車両登録フォームの構築や
- * DBへの保存は引き渡し先の責務とする。ここで定義する形が**外部との契約**になる。
+ * DBへの保存は引き渡し先の責務とする。
+ *
+ * **契約そのもの（ペイロードの型・版数・メッセージ形式）は
+ * `@syaken/handoff-contract` にある。** ここに置くのはアプリ側の組み立てロジックだけで、
+ * 外部から見える形を変えるときは契約パッケージを直す。
  *
  * 引き渡しは端末内、または明示的に設定された送信先に対してのみ行う。
  * パースのためにサーバーへ送ることはしない（CLAUDE.md 設計原則 2）。
  */
-
-/**
- * ペイロードの構造バージョン。
- *
- * 券面QRから取れる項目が増減したときに上げる。複数の業務システムから使われると、
- * すべてを同時に更新することはできないため、**受け取り側がバージョンで分岐できる**
- * 必要がある。項目の追加だけなら受け側は無視できるので、破壊的変更のときに上げる。
- *
- * - `1`: 初版
- * - `2`: `vehicleCategory` / `registrationStatus` を追加。あわせて
- *   **`plateNumber` が空文字になりうる**ようになった（抹消済み車両にはナンバーが無い）。
- *   「必ず値がある」と仮定していた受け取り側は壊れるため、追加だけだがバージョンを上げる
- *
- * **この値を変えたら `docs/embedding.md` §4「受け取るデータ」の
- * サンプルJSON・`schemaVersion` の履歴表も同じ作業の中で更新すること。**
- * あの文書は受け取り側の唯一の手順書で、ずれるとこちらで塞いだ不具合が向こうで再発する
- * （実際 2026-08-02 に `2` へ上げた際、文書が `1` のまま取り残された）。
- *
- * @remarks
- * パーサの `registrationStatus` に `unknown`（抹消かどうか判断できない）が加わったが、
- * **バージョンは 2 のまま据え置いている**。`unknown` はアプリ内部の中間状態で、
- * 引き渡しには載せないため（{@link HandoffVehicle} を参照）。受け取り側から見える
- * 値の範囲は変わっていない。
- */
-export const HANDOFF_SCHEMA_VERSION = 2;
-
-/** どの経路で読み取ったか。引き渡し先での監査・不具合調査に使う */
-export type HandoffSource = "camera" | "photo" | "manual";
-
-/**
- * 引き渡す車両情報。
- *
- * `ElectronicShakenData` から導出しているので、パーサ側の項目が増減すると
- * ここも自動で追従する。
- *
- * 生のQRテキスト（所有者の氏名・住所を含む）は、以前ここで `Omit` して
- * 除外していたが、**パーサがそもそも返さなくなった**ため除外は不要になった。
- * 規律ではなく型で守られている状態（CLAUDE.md 設計原則 2）。
- *
- * `registrationStatus` からは `unknown` を除いている。抹消かどうか判断できないまま
- * 引き渡すと、受け取り側が現役車として扱ってしまう恐れがあるため、
- * **確定した値だけを外へ出す**。確定は読み取り前に選んだ書類の種類で行われる。
- */
-export type HandoffVehicle = Omit<ElectronicShakenData, "registrationStatus"> & {
-  readonly registrationStatus: Exclude<RegistrationStatus, "unknown">;
-};
-
-export interface ShakenHandoffPayload {
-  readonly schemaVersion: number;
-  readonly vehicle: HandoffVehicle;
-  readonly meta: {
-    /** 読み取りに使った経路。複数の経路を混ぜた場合は複数入る */
-    readonly sources: readonly HandoffSource[];
-  };
-}
 
 /**
  * 登録状態が確定したパース結果。
@@ -95,7 +49,10 @@ export function isConfirmed(
  * **送る項目を増減したら `docs/embedding.md` §4 のサンプルJSONも同じ作業の中で
  * 更新すること。** ここが受け取り側から見える形そのもので、あのサンプルは
  * この関数の出力と一致していることを前提に読まれる。
- * 受け取り側が壊れる変更なら {@link HANDOFF_SCHEMA_VERSION} も上げる。
+ * 受け取り側が壊れる変更なら `HANDOFF_SCHEMA_VERSION` も上げる
+ * （`@syaken/handoff-contract`。上げると版数の地雷テストが赤くなる）。
+ *
+ * この出力が契約スキーマを通ることは、契約パッケージのテストで固定している。
  */
 export function buildHandoffPayload(
   data: ConfirmedShakenData,
