@@ -172,7 +172,9 @@ pnpm test      # テスト（Vitest）
 | [`docs/embedding.md`](docs/embedding.md) | 業務システムへの組み込み手順 | 接続先の開発者 |
 | [`docs/handoff-contract.ts`](docs/handoff-contract.ts) | 型定義と検証関数（コピペ用・依存なし） | 接続先の開発者（TypeScript） |
 | [`CLAUDE.md`](CLAUDE.md) | 設計原則・構成・コマンド・規約 | 開発者 / AIエージェント |
-| [`PROGRESS.md`](PROGRESS.md) | 進捗・作業ログ・未解決の課題 | 開発者 |
+| [`PROGRESS.md`](PROGRESS.md) | 現在地（現在のフェーズ・次にやること・未解決の課題）と作業ログの索引 | 開発者 |
+| [`docs/worklog/`](docs/worklog/) | 作業ログの全文（月別） | 開発者（経緯をたどるとき） |
+| [`docs/decisions.md`](docs/decisions.md) | 技術的判断の記録（なぜこうなっているか） | 開発者（設計を変えるとき） |
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | CI のカバー範囲 | 開発者 |
 
 CI は型チェック・Lint・テスト・ビルドを push / PR ごとに実行しますが、
