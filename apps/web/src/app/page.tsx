@@ -48,7 +48,7 @@ import {
   type ImageScanDiagnostics,
 } from "@/lib/decode-image-file";
 import { useEmbedHandoff } from "@/lib/embed";
-import type { HandoffSource } from "@/lib/handoff";
+import type { HandoffSource } from "@syaken/handoff-contract";
 
 /**
  * 動作確認用のダミーサンプル。券面QRの4パターンを一通り確認できる。

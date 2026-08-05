@@ -59,6 +59,10 @@ export const handoffRegistrationStatusSchema = registrationStatusSchema.exclude(
  * **パーサの項目が増えても減ってもここがコンパイルエラーになる**
  * （不足すれば「プロパティがありません」、余分があれば「不明なプロパティ」）。
  * 契約が古いままパーサだけ変わる状態を型で防いでいる。
+ *
+ * 項目の並びは `docs/embedding.md` §4 のサンプルJSONに揃えてある。
+ * JSON のキー順に意味は無いが、検証を通した値をそのまま画面に出したときに
+ * **手順書のサンプルと見た目が一致する**方が、受け取り側が突き合わせやすい。
  */
 export const handoffVehicleSchema = z.object({
   /** 車両区分（登録車 / 軽自動車） */
@@ -69,10 +73,10 @@ export const handoffVehicleSchema = z.object({
   plateNumber: plateNumberSchema,
   /** 車台番号 */
   chassisNumber: chassisNumberSchema,
-  /** 原動機の型式 */
-  engineModel: engineModelSchema,
   /** 型式 */
   model: modelSchema,
+  /** 原動機の型式 */
+  engineModel: engineModelSchema,
   /** 初度登録年月（ISO 8601 の `YYYY-MM`） */
   firstRegistrationYearMonth: isoYearMonthSchema,
   /** 型式指定番号（券面QRの9桁コードの先頭5桁） */

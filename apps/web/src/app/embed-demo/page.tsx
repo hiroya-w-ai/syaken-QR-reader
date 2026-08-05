@@ -11,26 +11,19 @@
  * 実際の業務システムでは別オリジンになる。オリジンの検証の書き方は同じ。
  */
 
+import {
+  EMBED_PROTOCOL_VERSION,
+  isReaderMessage,
+  parseHandoffPayload,
+} from "@syaken/handoff-contract";
+import type { ShakenHandoffPayload } from "@syaken/handoff-contract";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link2, RotateCcw, TriangleAlert } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { EMBED_PROTOCOL_VERSION } from "@/lib/embed";
-import type { ShakenHandoffPayload } from "@/lib/handoff";
 
 /** リーダーの画面（このデモでは同一オリジンの `/`） */
 const READER_PATH = "/";
-
-/**
- * この受け取り側が対応しているペイロードの版（`docs/embedding.md` §4 の履歴を参照）。
- *
- * リーダー側の `HANDOFF_SCHEMA_VERSION` を import せず、**あえて値を直接書いている**。
- * 実際の業務システムは別のリポジトリ・別の言語で、定数を共有できないため
- * （このページはそこへ写して使う見本であり、import できてしまうと見本にならない）。
- *
- * リーダー側の版が上がったら、受け取り側の対応を済ませたうえでここも上げる。
- */
-const SUPPORTED_SCHEMA_VERSION = 2;
 
 interface LogEntry {
   id: number;
@@ -44,7 +37,7 @@ export default function EmbedDemoPage() {
 
   const [isConnected, setIsConnected] = useState(false);
   const [payload, setPayload] = useState<ShakenHandoffPayload | null>(null);
-  const [versionError, setVersionError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [log, setLog] = useState<readonly LogEntry[]>([]);
 
   const appendLog = useCallback((direction: LogEntry["direction"], type: string) => {
@@ -72,15 +65,14 @@ export default function EmbedDemoPage() {
       //   実際の業務システムでは、ここをリーダーのオリジンと比較する
       if (event.origin !== window.location.origin) return;
 
+      // ★必須: リーダー由来の形かを確かめる。`window` には拡張機能や他の
+      //   ライブラリのメッセージも届く。ここではペイロードの中身までは見ない
       const message: unknown = event.data;
-      if (typeof message !== "object" || message === null) return;
+      if (!isReaderMessage(message)) return;
 
-      const { type } = message as { type?: unknown };
-      if (typeof type !== "string" || !type.startsWith("shaken-reader:")) return;
+      appendLog("受信", message.type);
 
-      appendLog("受信", type);
-
-      switch (type) {
+      switch (message.type) {
         case "shaken-reader:ready":
           // リーダーの読み込みが完了した。ハンドシェイクを開始する
           sendInit();
@@ -91,28 +83,28 @@ export default function EmbedDemoPage() {
           break;
 
         case "shaken-reader:result": {
-          // 受け取った車両情報
-          const { payload: received } = message as {
-            payload?: ShakenHandoffPayload;
-          };
-          if (received === undefined) break;
+          // ★必須: 届いたデータを**実際に検証してから**使う。
+          //   型アサーションで受けるだけでは、形式が違っても気付けない
+          const result = parseHandoffPayload(message.payload);
 
-          // ★必須: 知らない版のペイロードは使わない。
-          //   schemaVersion が上がるのは「受け取り側が壊れる変更」が入ったときなので、
-          //   黙って流し込むと誤ったデータのまま登録されうる。
-          //   例: 版 1 → 2 で plateNumber が空文字になりうるようになった
-          if (received.schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
+          if (!result.success) {
             setPayload(null);
-            setVersionError(
-              `リーダーのデータ形式（v${received.schemaVersion}）に、この画面（v${SUPPORTED_SCHEMA_VERSION} 対応）が追いついていません。` +
-                `業務システムではフォームへ流し込まず、利用者に知らせて処理を止めます。`,
+            setError(
+              result.error.code === "UNSUPPORTED_SCHEMA_VERSION"
+                ? // 壊れているのではなく、こちらの更新が追いついていない。
+                  // schemaVersion が上がるのは「受け取り側が壊れる変更」が
+                  // 入ったときなので、既知の項目だけ拾って進めてはいけない
+                  // （例: 版 1 → 2 で plateNumber が空文字になりうるようになった）
+                  `${result.error.message}システム担当者へ連絡してください。`
+                : // 形式が違う。リーダーの不具合か、別のものが紛れ込んでいる
+                  `${result.error.message}（${(result.error.issues ?? []).join(" / ")}）`,
             );
             break;
           }
 
           // 業務システムではここで自分のフォームへ流し込む
-          setVersionError(null);
-          setPayload(received);
+          setError(null);
+          setPayload(result.payload);
           break;
         }
       }
@@ -128,7 +120,7 @@ export default function EmbedDemoPage() {
   const reload = () => {
     setIsConnected(false);
     setPayload(null);
-    setVersionError(null);
+    setError(null);
     setLog([]);
     logIdRef.current = 0;
 
@@ -202,10 +194,10 @@ export default function EmbedDemoPage() {
 
       <div className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">受け取ったデータ</h2>
-        {versionError !== null ? (
+        {error !== null ? (
           <p className="flex items-start gap-2 rounded-lg border border-destructive/50 p-3 text-xs text-destructive">
             <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-            <span>{versionError}</span>
+            <span>{error}</span>
           </p>
         ) : payload === null ? (
           <p className="text-xs text-muted-foreground">
