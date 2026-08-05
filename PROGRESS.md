@@ -11,6 +11,7 @@
   ブランチ保護で「赤いまま main に入らない」ところまで固めた**。
   **README で全体像と配布方針（npm 配布はしない）も明文化済み**。
   **生のQRテキストは型から削除し、個人情報の混入を規律ではなく型で防いでいる**。
+  **引き渡し契約は `@syaken/handoff-contract` として独立し、実行時検証とテストが付いた**。
   残るのは接続そのものと、輸入車・旧車の未検証ケース
 - **次にやること**
 
@@ -21,10 +22,12 @@
   1. `NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS` に業務システムのオリジンを設定して**再デプロイ**
      （`NEXT_PUBLIC_` 変数はビルド時に埋め込まれるため、設定だけでは反映されない）
   2. 業務システム側に `<iframe allow="camera">` と受け口を実装（`docs/embedding.md`。
-     `/embed-demo` のコードをそのまま写せる）
+     `/embed-demo` のコードをそのまま写せる。TypeScript なら
+     `docs/handoff-contract.ts` をコピーすれば検証まで揃う）
   3. 別オリジンでもハンドシェイクが成立するか確認（同一オリジンでは確認済み）
   4. 受け取り側に**`registrationStatus` による分岐**（抹消車の扱い）と
      **`plateNumber` が空でも通るバリデーション**が入っているか、渡すときに念押しする
+     （`docs/embedding.md` §5 のチェックリストを渡すのが早い）
 
   **B. パーサの未検証ケース**（サンプルの入手が前提）
   4. 輸入車（型式指定番号なし）・1990年代以前の旧車。現状は前者で
@@ -60,6 +63,8 @@
 | 28 | **CI（GitHub Actions）の導入** | ✅ GitHub 上で検証済み | push / PR で typecheck → lint → test → build。緑（1分7秒）と**赤になること**の両方を確認。Node は `.node-version`（22）でローカルと共通 |
 | 29 | **ブランチ保護（CI 必須化）** | ✅ 完了 | ruleset「CI Check」。`verify` 必須 + **PR 必須**（承認0人）+ force-push / 削除の禁止。bypass なし |
 | 30 | **ルート `README.md` の作成** | ✅ 完了 | 読者3種の入口。「できないこと」と**配布方針（npm 配布はしない）**を明文化。`apps/web/README.md` は削除 |
+| 31 | **引き渡し契約のパッケージ化（`@syaken/handoff-contract`）** | ✅ 完了 | 契約を `apps/web` から独立させ、**Zod による実行時検証**と51件のテストを追加。版数の地雷テスト付き |
+| 32 | **接続先向けコピペ用スニペット（`docs/handoff-contract.ts`）** | ✅ 完了 | 依存なしの単一ファイル。非JS向けには `docs/embedding.md` §5 にチェックリスト |
 | 13 | git リポジトリ初期化 | ✅ 完了 | private リポジトリ `hiroya-w-ai/syaken-QR-reader` |
 | 14 | **Vercel へのデプロイ** | ✅ 完了 | push ごとに自動デプロイ。実機検証はこの公開環境で行っている |
 | 15 | 誤検出の排除（`isShakenQrSegment`） | ✅ 完了 | 券面QRの形式に合わない読み取りを退ける。実機での効果は検証待ち |
@@ -91,7 +96,7 @@
 | `pnpm install --frozen-lockfile` | ✅ OK | lockfile が `package.json` と一致（lockfileVersion 9.0） |
 | `pnpm typecheck` | ✅ OK | parser / web ともにエラーなし |
 | `pnpm lint` | ✅ OK | `apps/web` の ESLint（**parser は script 無しで素通り**） |
-| `pnpm test` | ✅ OK | **161 passed / 3 todo**（**`apps/web` は script 無しで素通り**） |
+| `pnpm test` | ✅ OK | **212 passed / 3 todo**（parser 161 + handoff-contract 51。**`apps/web` は script 無しで素通り**） |
 | `pnpm build` | ✅ OK | parser（型定義出力）→ web（Turbopack）の順。全ルート `○ (Static)` |
 
 **GitHub 上で実行済み**（2026-08-05、PR #1）。`verify` ジョブが **1分7秒**で緑。
@@ -124,6 +129,9 @@ Node は `.node-version` から **22.23.1**、pnpm は `packageManager` から *
 | `postMessage` での `result` 送達 | ✅ OK | `/embed-demo` で読み取り →「この内容で送信」→ 親がJSONを受け取るところまで確認 |
 | **手順書と実物の突き合わせ** | ✅ OK | `/embed-demo` の受信JSONと `docs/embedding.md` §4 が**キー構成で一致**（`schemaVersion` / `vehicle` 9項目 / `meta`）。4サンプルとも `vehicleCategory` / `registrationStatus` が期待どおり。`rawSegments` 削除後も**受信JSONは完全に同一**（2026-08-05 再確認） |
 | **生のQRテキストが型に無いこと** | ✅ OK | `ElectronicShakenData` に `rawSegments` を参照するコードを一時的に書くと `error TS2339` になることを確認。**規律ではなく型で守られている**（確認後に削除） |
+| **契約とパーサの整合が型で守られていること** | ✅ OK | `handoffVehicleSchema` の項目を削ると `TS1360`、余分な項目（`ownerName`）を足すと `TS2353` になることを確認（確認後に削除） |
+| **壊れたペイロードが弾かれること** | ✅ OK | `/embed-demo` に `schemaVersion` 欠落 / 項目欠落 / 版 99 / `registrationStatus: unknown` / 無関係なメッセージを流し込み、すべて弾かれることを確認（2026-08-05） |
+| **コピペ用スニペット** | ✅ OK | `docs/handoff-contract.ts` が単体で strict の型チェックを通り、JS へ出力して11項目の挙動を確認。**CI の対象外なので手元で確認が必要** |
 | **`schemaVersion` の分岐（受け取り側）** | ✅ OK | `/embed-demo` に v99 を投げると流し込まれず警告になる。v2 は従来どおり表示される |
 | **iframe 内でのカメラ権限** | ✅ OK | `allow="camera"` で iframe 内でも読み取りできることを確認。**iframe 方式の成立が確定** |
 | 車検証の種類の判別 | ✅ OK | 実機サンプル**6台**（登録車2・軽2・軽の返納証明書1・登録車の通知書1）で4パターンとも確認 |
@@ -140,6 +148,96 @@ Node は `.node-version` から **22.23.1**、pnpm は `packageManager` から *
 ## 作業ログ
 
 新しいエントリは上に追記する。
+
+### 2026-08-05 — 引き渡し契約を `@syaken/handoff-contract` へ切り出し、実行時検証を追加した
+
+`postMessage` で親へ渡す JSON の形は**外部との契約**なのに、定義が `apps/web` の
+内部実装（`lib/handoff.ts` / `lib/embed.ts`）として置かれていた。問題は2つ。
+
+1. **受け取り側が届いたデータを検証できない。** 契約が型だけで、実行時のスキーマが無い。
+   `/embed-demo` も型アサーションで受けているだけだった
+2. **契約にテストが無い。** `apps/web` にテスト基盤が無く、壊れても検出できない
+
+設計原則 1 は「車検証フォーマットの知識は `shaken-parser` に閉じ込める」と言っているが、
+**引き渡し契約には同じ理屈が適用されていなかった**。
+
+#### npm 配布しない方針と矛盾しない
+
+README に「npm パッケージとしては配布しない」と書いたばかりだが、食い違わない。
+
+- 新パッケージは `packages/shaken-parser` と同じ**モノレポ内部専用**
+  （`private: true` / TSソースを直接 export）。**npm には公開しない**
+- **パッケージにする決め手は「テストを書ける場所ができる」こと。**
+  `apps/web` にテスト基盤を入れるのは別タスクなので、契約の検証コードは
+  テストのあるパッケージに置くのが最短だった
+- TypeScript の接続先には install させず、**コピペできる単一ファイル**
+  （`docs/handoff-contract.ts`）を配る
+
+#### 型とスキーマの二重管理を避けた
+
+型は Zod スキーマから `z.infer` で導出している。加えて `handoffVehicleSchema` に
+`satisfies Record<keyof ElectronicShakenData, z.ZodType>` を付けており、
+**パーサの項目が増えても減ってもコンパイルエラーになる**。実際に確認した。
+
+| やったこと | 結果 |
+| --- | --- |
+| 項目を1つ削る | `TS1360 does not satisfy` |
+| 余分な項目（`ownerName`）を足す | `TS2353 unknown property` |
+
+後者が効くのが大きい。**個人情報を持つ項目を契約に足そうとすると型で止まる。**
+各項目のスキーマは `shaken-parser` の公開スキーマを再利用しており、手で書き直していない。
+
+#### 追加した実行時検証
+
+- **`parseHandoffPayload(value)`** — 例外を投げず判別可能なユニオンで返す
+  （`ParseResult` と同じ流儀）。**版の確認を形式の検証より先**に行い、
+  `UNSUPPORTED_SCHEMA_VERSION` と `INVALID_PAYLOAD` を区別する。
+  知らない版は項目の構成そのものが違いうるので、形式エラーとして返すと
+  受け取り側が「壊れている」と誤解する。両者は対応が違う
+  （前者は自分の更新、後者は不具合の調査）
+- **`isReaderMessage` / `isParentMessage`** — 封筒（型と版数）の型ガード。
+  **ペイロードの中身は見ない。** 中身が壊れていても「リーダー由来ではある」と
+  分かる方が、受け取り側は原因を切り分けやすい
+
+#### 版数の地雷テスト
+
+`tests/version.test.ts` で `HANDOFF_SCHEMA_VERSION === 2` /
+`EMBED_PROTOCOL_VERSION === 1` を固定した。**値が正しいことを確かめるテストではなく、
+版を上げたときに必ず赤くしてドキュメント更新を思い出させるための仕掛け。**
+2026-08-02 に版を 2 へ上げた際、`docs/embedding.md` が `1` のまま3か月取り残された
+事故の再発防止で、意図をコメントに明記した（書かないと「無意味なテスト」として消される）。
+
+#### 動くようになったこと
+
+`/embed-demo` が**実際に検証する見本**になった。壊したペイロードを流し込むと
+弾かれることを確認している。
+
+| 流し込んだもの | 結果 |
+| --- | --- |
+| `schemaVersion` 欠落 | `INVALID_PAYLOAD`（`schemaVersion: expected number`） |
+| `vehicle.chassisNumber` 欠落 | `INVALID_PAYLOAD`（項目名つき） |
+| `schemaVersion: 99` | `UNSUPPORTED_SCHEMA_VERSION`（届いた版つき） |
+| `registrationStatus: "unknown"` | 弾かれる |
+| 無関係なメッセージ（`webpackHotUpdate`） | やり取りの記録にも載らない |
+
+#### ついでに直したこと・気づいたこと
+
+- `embed.ts` のローカル `isParentMessage` を契約パッケージのものに置き換えた。
+  これに伴い **`init` に `protocolVersion` が必須**になった（従来は `type` だけ見ていた）。
+  手順書のサンプルも `/embed-demo` も元から送っており、外部接続はまだ無いので影響は無い
+- 検証を通した値を画面に出すとキー順がスキーマ定義順になるため、
+  **`vehicle` の並びを `docs/embedding.md` §4 のサンプルJSONに揃えた**
+  （`model` → `engineModel`）。JSON のキー順に意味は無いが、手順書と見た目が一致する方が
+  受け取り側は突き合わせやすい
+
+#### 検証
+
+- `pnpm test` ✅ **212 passed / 3 todo**（parser 161 + contract 51）
+- `typecheck` / `lint` / `build` ✅ 全ルート `○ (Static)`
+- `/embed-demo` の4サンプルで、親に届く JSON が**切り出し前と完全に同一**
+  （キー順まで一致）
+- `docs/handoff-contract.ts` は単体で strict の型チェックを通り、JS へ出力して
+  11項目の挙動も確認した（CI の対象外なので手元で確認する必要がある）
 
 ### 2026-08-05 — `rawSegments`（生のQRテキスト）を型から削除した。規律 → 型の防御へ
 
@@ -2150,6 +2248,12 @@ iPhone 15 Pro / iOS Safari での状況（2026-08-02 時点）。
 | 2026-08-05 | CI に Node のマトリクス（複数版）を入れない | 実行時間が倍になるうえ、このアプリは複数の Node 版で動かす必要が無い（Vercel の1環境とローカルだけ）。private リポジトリの Actions 時間を、得られない保証のために使わない |
 | 2026-08-05 | `pnpm/action-setup` に**バージョンを書かない** | 指定を省くと `package.json` の `packageManager`（`pnpm@10.15.1`）を読む。workflow にも書くと二重管理になり、片方だけ更新した状態を作れてしまう |
 | 2026-08-05 | CI の各コマンドを**1コマンド1ステップ**に分ける | まとめて1ステップにすると、どれが落ちたのかログを開くまで分からない。分けておけば Actions の一覧で落ちた箇所が見える |
+| 2026-08-05 | **引き渡し契約を `packages/handoff-contract` へ切り出す**（`apps/web` からは削除し、再 export もしない） | 契約は外部との境界なのに、アプリの内部実装として置かれていた。設計原則 1 の「フォーマットの知識をパッケージへ閉じ込める」が引き渡し契約に適用されていなかった。**決め手はテストを書ける場所ができること** — `apps/web` にテスト基盤が無く契約が壊れても検出できないが、そこにテスト基盤を入れるのは別タスクなので、検証コードをテストのあるパッケージへ置くのが最短だった。npm には公開しないので「npm 配布はしない」方針とは矛盾しない |
+| 2026-08-05 | TypeScript の接続先へは **install ではなくコピペで配る**（`docs/handoff-contract.ts`） | 接続先が言語混在で、TypeScript の相手だけのために npm 配布の運用（JS出力・配布経路・セマンティックバージョニング）を始める価値が無い。1ファイルをコピーしてもらう方が確実で、依存も強いない。写しである以上ずれうるが、`packages/handoff-contract` が正であることをファイル冒頭に明記し、版数の地雷テストの更新先にも入れてある |
+| 2026-08-05 | 契約の型は **Zod スキーマから `z.infer` で導出**し、`satisfies Record<keyof ElectronicShakenData, z.ZodType>` で整合を強制する | 型とスキーマを別々に書くと片方だけ直したときに黙ってずれる。`satisfies` は両方向に効き、項目を削れば `TS1360`、余分な項目（例: `ownerName`）を足せば `TS2353` になる。**個人情報を持つ項目を契約に足そうとすると型で止まる**のが大きい（設計原則 2） |
+| 2026-08-05 | `parseHandoffPayload` は**版の確認を形式の検証より先**に行い、`UNSUPPORTED_SCHEMA_VERSION` と `INVALID_PAYLOAD` を区別する | 知らない版は項目の構成そのものが違いうるので、形式エラーとして返すと受け取り側が「壊れている」と誤解する。両者は対応が違う（前者は自分の更新、後者は不具合の調査）ため、混ぜると調査が空振りする |
+| 2026-08-05 | 型ガード（`isReaderMessage`）は**封筒だけを見て、ペイロードの中身は見ない** | 中身が壊れていても「リーダー由来ではある」と分かる方が、受け取り側は原因を切り分けやすい（無関係なメッセージなのか、形式が違うのか）。検証は `parseHandoffPayload` に分けている |
+| 2026-08-05 | 版数を固定する**地雷テスト**を置く（`tests/version.test.ts`） | 値が正しいことを確かめるためではなく、**版を上げたときに必ず赤くする**ため。落ちたテストを直すついでにドキュメント更新を思い出す。2026-08-02 の取り残し事故の再発防止で、意図をコメントに書かないと「無意味なテスト」として消される |
 | 2026-08-05 | **生のQRテキスト（`rawSegments`）を `ElectronicShakenData` から削除する** | 券面QRには所有者の氏名・住所がそのまま入っており、結果に持たせると `console.log(result.data)` の一行で漏れる。`Omit` による除外は**規律**であって型の防御ではなく、除外を忘れた経路が増えれば同じことが起きる。調べると**参照している箇所はゼロ**で、中身は呼び出し側が入力として元から持っているデータだった（正規化した形が要るなら `normalizeQrSegments()` が公開済み）。これにより 2026-08-02 の「`HandoffVehicle` を `Omit<ElectronicShakenData, "rawSegments">` で導出する」という判断は**不要になった**（`registrationStatus` の除外だけが残る）。外部から見える形は変わらないので `HANDOFF_SCHEMA_VERSION` は 2 のまま |
 | 2026-08-05 | パース結果の**キーの集合を固定するテスト**を置く | 型から消すだけでは、将来デバッグ目的で戻されたときに気付けない。実機サンプル6台すべてで `Object.keys(result.data)` の完全一致を見ておけば、個人情報を含む値が再び混入したその瞬間にテストが落ちる。設計原則 2 を**テストで固定する関門**にする |
 | 2026-08-05 | **npm パッケージとしては配布しない**方針を README に明文化する（`packages/shaken-parser` は `private: true` / TSソース直 export のまま） | 接続先が言語混在の複数システムで、npm 配布だとシステムごとにカメラUIを実装し直すことになる。iframe 埋め込みなら相手を問わず組み込め、更新もこちらで完結する。技術的にも既に「ライブラリではない」構成（外から install しても動かない）なので、**認識のずれを文書側で固定する**方が安全。外部との契約は `postMessage` のメッセージ形式であり、版は `HANDOFF_SCHEMA_VERSION` / `EMBED_PROTOCOL_VERSION` で管理する |
