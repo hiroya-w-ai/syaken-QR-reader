@@ -82,6 +82,22 @@ importers:
         specifier: ^5
         version: 5.9.3
 
+  packages/handoff-contract:
+    dependencies:
+      '@syaken/shaken-parser':
+        specifier: workspace:*
+        version: link:../shaken-parser
+      zod:
+        specifier: ^4.1.5
+        version: 4.4.3
+    devDependencies:
+      typescript:
+        specifier: ^5.9.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/node@20.19.43)(jiti@2.7.0)(lightningcss@1.32.0)
+
   packages/shaken-parser:
     dependencies:
       zod:
