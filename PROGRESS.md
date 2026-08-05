@@ -10,6 +10,7 @@
   業務システムへ渡せる状態になった。**検証は GitHub Actions で自動化し、
   ブランチ保護で「赤いまま main に入らない」ところまで固めた**。
   **README で全体像と配布方針（npm 配布はしない）も明文化済み**。
+  **生のQRテキストは型から削除し、個人情報の混入を規律ではなく型で防いでいる**。
   残るのは接続そのものと、輸入車・旧車の未検証ケース
 - **次にやること**
 
@@ -90,7 +91,7 @@
 | `pnpm install --frozen-lockfile` | ✅ OK | lockfile が `package.json` と一致（lockfileVersion 9.0） |
 | `pnpm typecheck` | ✅ OK | parser / web ともにエラーなし |
 | `pnpm lint` | ✅ OK | `apps/web` の ESLint（**parser は script 無しで素通り**） |
-| `pnpm test` | ✅ OK | 155 passed / 3 todo（**`apps/web` は script 無しで素通り**） |
+| `pnpm test` | ✅ OK | **161 passed / 3 todo**（**`apps/web` は script 無しで素通り**） |
 | `pnpm build` | ✅ OK | parser（型定義出力）→ web（Turbopack）の順。全ルート `○ (Static)` |
 
 **GitHub 上で実行済み**（2026-08-05、PR #1）。`verify` ジョブが **1分7秒**で緑。
@@ -121,7 +122,8 @@ Node は `.node-version` から **22.23.1**、pnpm は `packageManager` から *
 | CSP `frame-ancestors` | ✅ OK | 未設定で `'self'`、許可リスト設定時はそれが追加されることをヘッダで確認 |
 | `postMessage` ハンドシェイク | ✅ OK | `/embed-demo` を実ブラウザで開き、`ready → init → connected` の成立を確認 |
 | `postMessage` での `result` 送達 | ✅ OK | `/embed-demo` で読み取り →「この内容で送信」→ 親がJSONを受け取るところまで確認 |
-| **手順書と実物の突き合わせ** | ✅ OK | `/embed-demo` の受信JSONと `docs/embedding.md` §4 が**キー構成で一致**（`schemaVersion` / `vehicle` 9項目 / `meta`）。4サンプルとも `vehicleCategory` / `registrationStatus` が期待どおり |
+| **手順書と実物の突き合わせ** | ✅ OK | `/embed-demo` の受信JSONと `docs/embedding.md` §4 が**キー構成で一致**（`schemaVersion` / `vehicle` 9項目 / `meta`）。4サンプルとも `vehicleCategory` / `registrationStatus` が期待どおり。`rawSegments` 削除後も**受信JSONは完全に同一**（2026-08-05 再確認） |
+| **生のQRテキストが型に無いこと** | ✅ OK | `ElectronicShakenData` に `rawSegments` を参照するコードを一時的に書くと `error TS2339` になることを確認。**規律ではなく型で守られている**（確認後に削除） |
 | **`schemaVersion` の分岐（受け取り側）** | ✅ OK | `/embed-demo` に v99 を投げると流し込まれず警告になる。v2 は従来どおり表示される |
 | **iframe 内でのカメラ権限** | ✅ OK | `allow="camera"` で iframe 内でも読み取りできることを確認。**iframe 方式の成立が確定** |
 | 車検証の種類の判別 | ✅ OK | 実機サンプル**6台**（登録車2・軽2・軽の返納証明書1・登録車の通知書1）で4パターンとも確認 |
@@ -138,6 +140,84 @@ Node は `.node-version` から **22.23.1**、pnpm は `packageManager` から *
 ## 作業ログ
 
 新しいエントリは上に追記する。
+
+### 2026-08-05 — `rawSegments`（生のQRテキスト）を型から削除した。規律 → 型の防御へ
+
+`ElectronicShakenData` が、読み取った生のQRテキストを `rawSegments` として保持していた。
+**券面QRには所有者の氏名・住所がそのまま入っている**ため、設計原則 2 の中心にある値だった。
+
+#### 何が問題だったか
+
+引き渡しからは `Omit<ElectronicShakenData, "rawSegments">` で除外していたが、これは
+**規律による防御**であって型による防御ではない。パース結果そのものには入ったままなので、
+
+```ts
+console.log(result.data)          // 氏名・住所ごと出る
+JSON.stringify(result.data)       // 同上
+```
+
+を1行書けば漏れる。除外を忘れた新しい経路が増えれば、そこから同じことが起きる。
+
+#### なぜ削除できたか
+
+調べると**参照している箇所がゼロ**だった。`rawSegments` に触れている場所はすべて
+「除外する」「型定義」「テスト」のいずれかで、**値を使っているコードは無かった**。
+
+さらに中身は `normalizeQrSegments(input)` の結果そのもの、つまり
+**呼び出し側が入力として元から持っているデータ**である。正規化した形が要るなら
+`normalizeQrSegments()` は公開APIとして export 済みなので、返す意味が無い。
+
+#### TDD で進めた（設計原則 3）
+
+**Red**
+
+1. 「生のQRテキストを読み取り順で保持する」テストを、**「返さない」**を確認するテストへ書き換え
+2. **キーの集合を固定する回帰テストを新設**。`Object.keys(result.data)` が期待する9項目と
+   完全一致することを、実機サンプル6台すべてで確認する
+3. この時点で **12件が失敗**することを確認（6サンプル × 2テスト）
+
+**Green** — `types.ts` からフィールドを削除し、`index.ts` の
+`buildShakenData` / `resolveKeiData` / `resolveRegisteredData` の引き回しを解いた。
+`resolveRegisteredData` の引数は返り値ではなく入力なので `segments` に改名している。
+
+**Refactor** — 除外が不要になったぶんテストを単純化した。順序非依存のテストは
+`rawSegments` を分解して比較から外していたが、**結果をまるごと比較できる**ようになった。
+
+#### 新設したテストの意図
+
+キーの集合を固定するテストは、今回の削除の確認であると同時に
+**将来また生データが混入するのを防ぐ関門**にしている。`DATA_KEYS` には `satisfies` を
+付けてあるので、型に無いキーを書けばコンパイルエラーになり、項目が増えれば
+完全一致のテストが落ちる。意図はテストのコメントに残した。
+
+#### 型で守れていることの確認
+
+`ElectronicShakenData` に `rawSegments` を参照するコードを一時的に書くと、
+
+```text
+error TS2339: Property 'rawSegments' does not exist on type
+'{ vehicleCategory: …; registrationStatus: …; plateNumber: …; …9項目… }'
+```
+
+となることを確認した（確認後に削除）。**規律ではなく型で守られている**状態になった。
+
+#### 外部契約は変わっていない
+
+`rawSegments` は元から `HandoffVehicle` から除外されており、`postMessage` で渡す JSON には
+含まれていなかった。したがって **`HANDOFF_SCHEMA_VERSION` は 2 のまま**、
+`docs/embedding.md` も変更不要（「生のQRテキストは含まれない」という記述が
+正しいままであることだけ確認した）。
+
+`/embed-demo` で4パターンとも実際に確認し、**受信JSONが Task 1 のときと完全に同一**で
+あることを見ている。
+
+#### 検証
+
+- `pnpm test` ✅ **161 passed / 3 todo**（155 → 161。新設した6件ぶんの増加で、
+  減ったテストは無い）
+- `typecheck` / `lint` / `build` ✅ 全ルート `○ (Static)`
+- `/embed-demo` の4サンプルで、キー構成・`vehicleCategory` / `registrationStatus` が
+  従来どおりであることを確認
 
 ### 2026-08-05 — ルート `README.md` を作り、**配布方針を明文化**した
 
@@ -2070,6 +2150,8 @@ iPhone 15 Pro / iOS Safari での状況（2026-08-02 時点）。
 | 2026-08-05 | CI に Node のマトリクス（複数版）を入れない | 実行時間が倍になるうえ、このアプリは複数の Node 版で動かす必要が無い（Vercel の1環境とローカルだけ）。private リポジトリの Actions 時間を、得られない保証のために使わない |
 | 2026-08-05 | `pnpm/action-setup` に**バージョンを書かない** | 指定を省くと `package.json` の `packageManager`（`pnpm@10.15.1`）を読む。workflow にも書くと二重管理になり、片方だけ更新した状態を作れてしまう |
 | 2026-08-05 | CI の各コマンドを**1コマンド1ステップ**に分ける | まとめて1ステップにすると、どれが落ちたのかログを開くまで分からない。分けておけば Actions の一覧で落ちた箇所が見える |
+| 2026-08-05 | **生のQRテキスト（`rawSegments`）を `ElectronicShakenData` から削除する** | 券面QRには所有者の氏名・住所がそのまま入っており、結果に持たせると `console.log(result.data)` の一行で漏れる。`Omit` による除外は**規律**であって型の防御ではなく、除外を忘れた経路が増えれば同じことが起きる。調べると**参照している箇所はゼロ**で、中身は呼び出し側が入力として元から持っているデータだった（正規化した形が要るなら `normalizeQrSegments()` が公開済み）。これにより 2026-08-02 の「`HandoffVehicle` を `Omit<ElectronicShakenData, "rawSegments">` で導出する」という判断は**不要になった**（`registrationStatus` の除外だけが残る）。外部から見える形は変わらないので `HANDOFF_SCHEMA_VERSION` は 2 のまま |
+| 2026-08-05 | パース結果の**キーの集合を固定するテスト**を置く | 型から消すだけでは、将来デバッグ目的で戻されたときに気付けない。実機サンプル6台すべてで `Object.keys(result.data)` の完全一致を見ておけば、個人情報を含む値が再び混入したその瞬間にテストが落ちる。設計原則 2 を**テストで固定する関門**にする |
 | 2026-08-05 | **npm パッケージとしては配布しない**方針を README に明文化する（`packages/shaken-parser` は `private: true` / TSソース直 export のまま） | 接続先が言語混在の複数システムで、npm 配布だとシステムごとにカメラUIを実装し直すことになる。iframe 埋め込みなら相手を問わず組み込め、更新もこちらで完結する。技術的にも既に「ライブラリではない」構成（外から install しても動かない）なので、**認識のずれを文書側で固定する**方が安全。外部との契約は `postMessage` のメッセージ形式であり、版は `HANDOFF_SCHEMA_VERSION` / `EMBED_PROTOCOL_VERSION` で管理する |
 | 2026-08-05 | ライセンスは `package.json` の **`"license": "UNLICENSED"`** で示し、`LICENSE` ファイルは**作らない** | 社内利用前提の private リポジトリなので OSS ライセンス（MIT 等）は誤り。`LICENSE` ファイルを置くと OSS 配布の意思表示と受け取られうる。`UNLICENSED` は npm の慣習で「公開配布しない」を示す表記で、既に全パッケージが `private: true` なのとも整合する |
 | 2026-08-05 | `apps/web/README.md`（create-next-app の雛形）は**書き換えずに削除**する | プロジェクト固有の情報がゼロで、残しても読み手を迷わせるだけ。書き換えるとルート README と重複し、**2箇所に散った情報が乖離する**（Task 1 で直したのと同じ失敗）。入口はルート1箇所にする |

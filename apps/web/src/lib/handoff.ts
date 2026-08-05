@@ -44,19 +44,18 @@ export type HandoffSource = "camera" | "photo" | "manual";
 /**
  * 引き渡す車両情報。
  *
- * `ElectronicShakenData` から `rawSegments` を除いたもの。
- * 生のQRテキストは個人情報を含み、登録に必要な値はパース済みの項目で足りるため
- * **引き渡さない**（CLAUDE.md 設計原則 2）。
- * `Omit` で導出しているので、パーサ側の項目が増減するとここも自動で追従する。
+ * `ElectronicShakenData` から導出しているので、パーサ側の項目が増減すると
+ * ここも自動で追従する。
+ *
+ * 生のQRテキスト（所有者の氏名・住所を含む）は、以前ここで `Omit` して
+ * 除外していたが、**パーサがそもそも返さなくなった**ため除外は不要になった。
+ * 規律ではなく型で守られている状態（CLAUDE.md 設計原則 2）。
  *
  * `registrationStatus` からは `unknown` を除いている。抹消かどうか判断できないまま
  * 引き渡すと、受け取り側が現役車として扱ってしまう恐れがあるため、
  * **確定した値だけを外へ出す**。確定は読み取り前に選んだ書類の種類で行われる。
  */
-export type HandoffVehicle = Omit<
-  ElectronicShakenData,
-  "rawSegments" | "registrationStatus"
-> & {
+export type HandoffVehicle = Omit<ElectronicShakenData, "registrationStatus"> & {
   readonly registrationStatus: Exclude<RegistrationStatus, "unknown">;
 };
 

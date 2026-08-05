@@ -495,7 +495,6 @@ function* permutations<T>(items: readonly T[]): Generator<readonly T[]> {
 function buildShakenData(
   vehicleCategory: VehicleCategory,
   extracted: ExtractedBlocks,
-  rawSegments: readonly string[],
 ): ParseResult<ElectronicShakenData> {
   const { vehicleBlock, registrationBlock, registrationStatus } = extracted;
 
@@ -517,7 +516,6 @@ function buildShakenData(
     ),
     typeSpecificationNumber,
     classificationNumber,
-    rawSegments,
   });
 }
 
@@ -528,14 +526,13 @@ function buildShakenData(
  */
 function resolveKeiData(
   keiBlocks: Map<string, readonly string[]>,
-  rawSegments: readonly string[],
 ): ParseResult<ElectronicShakenData> {
   const extracted = extractKeiBlocks(keiBlocks);
   if (!extracted.success) {
     return failure(extracted.error.code, extracted.error.message);
   }
 
-  return buildShakenData('light', extracted.data, rawSegments);
+  return buildShakenData('light', extracted.data);
 }
 
 /**
@@ -560,7 +557,7 @@ function resolveKeiData(
  * 間違った値を通すより、利用者に並べ替えてもらう方が安全（CLAUDE.md 設計原則）。
  */
 function resolveRegisteredData(
-  rawSegments: readonly string[],
+  segments: readonly string[],
 ): ParseResult<ElectronicShakenData> {
   // 値が同じ候補は1つにまとめる。ブロック単位の順序違いはここでほとんど潰れる
   const candidates = new Map<string, ElectronicShakenData>();
@@ -569,9 +566,7 @@ function resolveRegisteredData(
   let firstFailure: ParseResult<ElectronicShakenData> | null = null;
 
   const orders =
-    rawSegments.length <= MAX_PERMUTED_SEGMENTS
-      ? permutations(rawSegments)
-      : [rawSegments];
+    segments.length <= MAX_PERMUTED_SEGMENTS ? permutations(segments) : [segments];
 
   for (const order of orders) {
     const extracted = extractRegisteredBlocks(order);
@@ -580,9 +575,7 @@ function resolveRegisteredData(
       continue;
     }
 
-    // `rawSegments` は読み取った順のまま返す。順列は解決の手段であって、
-    // 利用者が実際に読んだ順の記録を書き換えるものではない
-    const built = buildShakenData('registered', extracted.data, rawSegments);
+    const built = buildShakenData('registered', extracted.data);
     if (!built.success) {
       firstFailure ??= built;
       continue;
@@ -779,23 +772,23 @@ export function parseElectronicShaken(
   input: string | readonly string[],
   options?: ParseOptions,
 ): ParseResult<ElectronicShakenData> {
-  const rawSegments = normalizeQrSegments(input);
+  const segments = normalizeQrSegments(input);
 
-  if (rawSegments.length === 0) {
+  if (segments.length === 0) {
     return failure('EMPTY_INPUT', 'QRコードのテキストが空です。読み取り直してください。');
   }
 
   // 軽自動車のブロック（`K` + ブロック番号）が1つでもあれば軽自動車とみなす。
   // 先頭QRだけを見ると、読み取り順が入れ替わったときに判定を誤る
-  const keiBlocks = collectKeiBlocks(rawSegments);
+  const keiBlocks = collectKeiBlocks(segments);
   const isKeiVehicle = keiBlocks.size > 0;
   const vehicleCategory: VehicleCategory = isKeiVehicle ? 'light' : 'registered';
 
   // 解決の方法が車両区分で異なる。軽自動車はQR1つがブロック1つなので、ブロック番号で
   // 選べば順序に依存しない。登録車はブロックがQRをまたいで割れるため総当たりが要る
   const resolved = isKeiVehicle
-    ? resolveKeiData(keiBlocks, rawSegments)
-    : resolveRegisteredData(rawSegments);
+    ? resolveKeiData(keiBlocks)
+    : resolveRegisteredData(segments);
 
   if (!resolved.success) {
     return resolved;
