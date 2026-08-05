@@ -178,8 +178,9 @@ pnpm test      # テスト（Vitest）
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | CI のカバー範囲 | 開発者 |
 
 CI は型チェック・Lint・テスト・ビルドを push / PR ごとに実行しますが、
-**カバー範囲は均一ではありません**（`apps/web` にテストが無く、
-`packages/shaken-parser` に Lint が無い）。内訳は `ci.yml` 冒頭の表にあります。
+**カバー範囲は均一ではありません**（`apps/web` のテストは**純粋関数だけ**が対象で、
+画面・カメラ・QRデコードには一切触れていません。`packages/*` に Lint がありません）。
+内訳は `ci.yml` 冒頭の表にあります。
 
 ---
 

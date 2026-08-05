@@ -14,10 +14,33 @@
 # | --------- | ---------------------- | ------------------------- | -------------------- |
 # | typecheck | ✅ tsc --noEmit        | ✅ tsc --noEmit           | ✅ tsc --noEmit      |
 # | lint      | ❌ script 無し・素通り | ❌ script 無し・素通り    | ✅ ESLint            |
-# | test      | ✅ vitest              | ✅ vitest                 | ❌ script 無し・素通り |
+# | test      | ✅ vitest              | ✅ vitest                 | ⚠️ vitest（純粋関数のみ） |
 # | build     | ✅ 型定義のみ出力      | ✅ 型定義のみ出力         | ✅ next build        |
 #
-# つまり **apps/web にはテストが無く、2つの packages には Lint が無い**。
+# ■ apps/web のテストがカバーしているのは純粋関数だけ
+#
+# 「apps/web にテストがある」ことと「apps/web が検証されている」ことは別物。
+# 実際にテストが通っているのは次の2つだけで、**画面は1行も実行されていない**。
+#
+#   - getAllowedParentOrigins()（src/lib/embed.ts）
+#     どのオリジンからの埋め込み・メッセージを受け付けるかの判定。
+#     ただし NEXT_PUBLIC_ 変数は本番ではビルド時に値が埋め込まれるため、
+#     固定できるのは文字列の分割ロジックだけで、本番の埋め込み挙動ではない
+#     （tests/embed.test.ts の冒頭に同じ注意書きがある）
+#   - buildHandoffPayload() / isConfirmed()（src/lib/handoff.ts）
+#     組み立てた結果を @syaken/handoff-contract の parseHandoffPayload() に
+#     通しており、**アプリと外部契約が噛み合っていること**はここで閉じている
+#
+# **依然として手動検証のみ**（自動テストが1件も触れていない）:
+#
+#   - React コンポーネント全般（page.tsx / qr-camera.tsx /
+#     scan-result-panel.tsx / document-kind-select.tsx / embed-demo/page.tsx）。
+#     jsdom + testing-library の導入を含めて別タスク
+#   - カメラ制御・QRデコード・画像デコード（qr-decoder.ts /
+#     decode-image-file.ts / camera-track.ts）。実機とブラウザAPIが要る
+#   - useEmbedHandoff() のハンドシェイク（ready → init → connected → result）
+#
+# つまり **2つの packages には Lint が無く、apps/web の画面側にはテストが無い**。
 # どちらも導入は別タスク。埋めたらこの表も更新すること。
 #
 # なお `docs/handoff-contract.ts`（接続先へ配るコピペ用スニペット）は、
