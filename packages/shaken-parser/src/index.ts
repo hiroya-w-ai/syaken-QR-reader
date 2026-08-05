@@ -180,6 +180,12 @@ const YEAR_MONTH_PATTERN = /^(\d{2})(\d{2})$/;
 /**
  * 西暦下2桁を4桁に補うときの境界。
  * この値以上なら 19xx 年、未満なら 20xx 年として解釈する（1950〜2049年をカバー）。
+ *
+ * **この方式は 2050年に破綻する。** 2050年以降に初度登録された車両は
+ * `50` → 1950年と解釈され、100年ずれる（1949年以前の旧車も同様に誤る）。
+ * 券面QRが西暦下2桁で符号化されている以上、桁の補完には必ずどこかに境界が要る。
+ * 破綻が近づいたら、境界を動かすのではなく**別の手掛かり**（同じレコードにある
+ * 交付年月日など）で判断する形に作り替えること。
  */
 const CENTURY_PIVOT = 50;
 
@@ -455,10 +461,36 @@ function reconcileWithDeclaration(
  * 全順列を試すセグメント数の上限。
  *
  * 実機サンプルは登録車で5〜7個。`8! = 40320` 通りまで許容しておけば余裕がある。
- * 7個（5040通り）で実測 5ms 程度なので、ライブ読み取り中に呼んでも支障はない。
- * 超えた場合は読み取り順のまま扱う（総当たりが指数的に伸びるため）。
+ * 実測は 5個 0.4ms / 7個 7.7ms / **8個 57ms**（2026-08-05、Node 22）。
+ * ライブ読み取り中に毎回呼んでも支障のない範囲に収まっている。
+ * 9個にすると `362880` 通りで約10倍になるため、ここが打ち切りの位置になる。
+ *
+ * **超えた場合は読み取り順のまま1回だけ試し、{@link ORDER_NOT_VERIFIED_WARNING} を
+ * 付けて返す**（失敗させない理由は同定数のコメントを参照）。
  */
 const MAX_PERMUTED_SEGMENTS = 8;
+
+/**
+ * 総当たりを諦めたときの警告。
+ *
+ * 上限を超えると読み取り順のまま1回だけ試すため、**8枚以下は順序非依存、
+ * 9枚以上は順序依存**という不連続な挙動になる。このとき値が途中で割れた候補
+ * （型式 `6AA-` など）はブロックの項目数もスキーマも満たしてしまうので、
+ * 黙って通りうる（{@link resolveRegisteredData} の表を参照）。
+ *
+ * **`AMBIGUOUS_ORDER` で失敗させない。** あのコードは「券面どおりに並べ替えれば
+ * 直る」という意味だが、上限を超えると総当たり自体を行わないため並べ替えても
+ * 解消しない。嘘のメッセージになるうえ、**正しく並べて読んだQRまで読めなくなる**。
+ * 読めることを優先し、検証していない事実を利用者に伝えるだけに留める。
+ *
+ * メッセージに読み取り内容を埋め込まないこと（CLAUDE.md 設計原則 2）。
+ */
+const ORDER_NOT_VERIFIED_WARNING: ParseWarning = {
+  code: 'ORDER_NOT_VERIFIED',
+  message:
+    'QRコードの枚数が多いため、読み取った並び順の検証を省略しました。' +
+    '表示された内容が券面と一致しているか確認してください。',
+};
 
 /**
  * 型式の形（「排出ガス規制識別記号 - 型式」）。
@@ -555,6 +587,11 @@ function resolveKeiData(
  * 誤りの候補はいずれも型式の形を満たさないため、そこで決着させる。
  * **決着できなければ黙って選ばず `AMBIGUOUS_ORDER` を返す。**
  * 間違った値を通すより、利用者に並べ替えてもらう方が安全（CLAUDE.md 設計原則）。
+ *
+ * ただし総当たりは階乗で伸びるため、枚数が {@link MAX_PERMUTED_SEGMENTS} を超えると
+ * 諦めて読み取り順のまま1回だけ試す。**このとき上の決着は働かないので、
+ * {@link ORDER_NOT_VERIFIED_WARNING} を付けた成功として返す**（失敗にしない理由は
+ * 同定数のコメントを参照）。
  */
 function resolveRegisteredData(
   segments: readonly string[],
@@ -565,8 +602,10 @@ function resolveRegisteredData(
   // `UNSUPPORTED_FORMAT` / `INVALID_FIELD` と issues をそのまま活かす
   let firstFailure: ParseResult<ElectronicShakenData> | null = null;
 
-  const orders =
-    segments.length <= MAX_PERMUTED_SEGMENTS ? permutations(segments) : [segments];
+  // 総当たりは階乗で伸びるため、枚数が多い券面では諦めて読み取り順のまま試す。
+  // 諦めたことは警告として利用者に伝える（{@link ORDER_NOT_VERIFIED_WARNING}）
+  const exceedsPermutationLimit = segments.length > MAX_PERMUTED_SEGMENTS;
+  const orders = exceedsPermutationLimit ? [segments] : permutations(segments);
 
   for (const order of orders) {
     const extracted = extractRegisteredBlocks(order);
@@ -581,7 +620,7 @@ function resolveRegisteredData(
       continue;
     }
 
-    candidates.set(JSON.stringify(built.data), built.data);
+    candidates.set(candidateKey(built.data), built.data);
   }
 
   if (candidates.size === 0) {
@@ -606,7 +645,45 @@ function resolveRegisteredData(
     );
   }
 
-  return success(resolved[0] as ElectronicShakenData);
+  const data = resolved[0] as ElectronicShakenData;
+
+  // 総当たりを諦めた場合、この結果は「読み取り順で通った」だけで、
+  // 他の並びと突き合わせていない。成功させたうえで、その事実を伝える
+  if (exceedsPermutationLimit) {
+    return { success: true, data, warnings: [ORDER_NOT_VERIFIED_WARNING] };
+  }
+
+  return success(data);
+}
+
+/**
+ * 候補の重複排除に使う、**値が同じなら必ず同じになる**キーを作る。
+ *
+ * 素の `JSON.stringify(data)` は使えない。出力がプロパティの**挿入順**で決まるため、
+ * 同じ値でも組み立て順が違えば別のキーになる。現在は {@link buildShakenData} が
+ * 常に同じ順序で組み立てるので偶然一致しているが、Zod の `safeParse` が返す
+ * オブジェクトのキー順が変わる、あるいは項目を足すといった変更で静かに崩れる。
+ * 崩れると**値が同じ候補が別物として数えられ、`AMBIGUOUS_ORDER` が誤って返る**
+ * （読めていた券面が突然読めなくなる形で表面化する）。
+ *
+ * そこでキー名で並べ替えてから直列化する。**項目名を列挙していない**ので、
+ * 項目が増減しても自動で追従する。手で列挙すると追従漏れが起き、
+ * 「別の車両が同一視される」というより悪い壊れ方をする。
+ *
+ * @remarks
+ * {@link ElectronicShakenData} が**入れ子も配列も持たないフラットな型**であることに
+ * 依存している（値はすべて文字列）。入れ子の項目を足す場合は、内側のキー順にも
+ * 同じ処理を掛ける必要がある。
+ *
+ * 振る舞いを変えない堅牢化のため、これ単体を落とせるテストは書けない。
+ * 担保になるのは「読み取り順への非依存（登録車）」のテスト群で、
+ * 重複排除が壊れればあちらが `AMBIGUOUS_ORDER` で落ちる。
+ */
+function candidateKey(data: ElectronicShakenData): string {
+  const entries = Object.entries(data).sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  );
+  return JSON.stringify(entries);
 }
 
 /**
@@ -762,8 +839,9 @@ export interface ParseOptions {
  *
  * **読み取り順は問わない。** 軽自動車はブロック番号で識別し、登録車は全順列を試して
  * 解決する（{@link resolveRegisteredData} を参照）。ただし登録車で並びを一意に
- * 決められない場合は `AMBIGUOUS_ORDER` を返すため、券面の並び順で渡せる場合は
- * その方が確実。
+ * 決められない場合は `AMBIGUOUS_ORDER` を返し、QRの枚数が多すぎて総当たりを
+ * 諦めた場合は `ORDER_NOT_VERIFIED` の警告を付けて返すため、券面の並び順で
+ * 渡せる場合はその方が確実。
  *
  * @param input デコード済みのQRテキスト。文字列単体、または券面の複数QRを並べた配列。
  * @param options 利用者の申告など、判定を補う任意の情報。
@@ -803,7 +881,12 @@ export function parseElectronicShaken(
   if (!reconciled.success) {
     return failure(reconciled.error.code, reconciled.error.message);
   }
-  const { registrationStatus, warnings } = reconciled.data;
+  const { registrationStatus } = reconciled.data;
+
+  // 警告の出どころは2つある。**解決の段階**（並び順を検証できなかった）と
+  // **申告との突き合わせ**（書類の取り違え）で、どちらか一方しか見ないと
+  // もう片方が黙って消える
+  const warnings = [...(resolved.warnings ?? []), ...reconciled.data.warnings];
 
   // 登録状態は申告との突き合わせで変わりうるので、確定した値で作り直して検証し直す
   const validated = validateElectronicShakenData({ ...resolved.data, registrationStatus });

@@ -276,6 +276,46 @@ function orderingsOf(segments: readonly string[]): string[][] {
   return all.filter((_, index) => index % step === 0);
 }
 
+/**
+ * 券面QRの枚数を増やす。指定したセグメントを `/` の位置で2つに割る。
+ *
+ * 券面QRは元から**値がQRをまたいで割れる**形式（型式 `6AA` + `-MXPK11`）なので、
+ * `/` の位置で割ったものを読み取り順のまま渡しても、パース結果は変わらない。
+ * 総当たりの上限（`MAX_PERMUTED_SEGMENTS = 8`）を超える枚数の券面はまだ
+ * 実機で確認できていないため、既存のサンプルから作る。
+ *
+ * @param segments 元のセグメント
+ * @param splits `[割るセグメントの位置, 前半に残すフィールド数]` の並び
+ */
+function splitSegments(
+  segments: readonly string[],
+  splits: readonly (readonly [index: number, keepFields: number])[],
+): string[] {
+  const result = [...segments];
+
+  // 後ろから割れば、まだ割っていないセグメントの位置がずれない
+  for (const [index, keepFields] of [...splits].sort(([a], [b]) => b - a)) {
+    const target = result[index];
+    if (target === undefined) {
+      throw new Error(`テストの前提が壊れています: ${index} 番目のQRがありません`);
+    }
+
+    const fields = target.split('/');
+    if (keepFields < 1 || keepFields >= fields.length) {
+      throw new Error(`テストの前提が壊れています: ${index} 番目のQRを割れません`);
+    }
+
+    result.splice(
+      index,
+      1,
+      fields.slice(0, keepFields).join('/'),
+      `/${fields.slice(keepFields).join('/')}`,
+    );
+  }
+
+  return result;
+}
+
 /** 任意のサンプルの一部を差し替えた入力を作る（異常系・モックデータ用） */
 function withReplacementIn(
   sample: Sample,
@@ -720,6 +760,142 @@ describe('読み取り順への非依存（登録車）', () => {
     expect(
       parseOrFail(shuffled, { declaredDocument: 'return-certificate' }),
     ).toMatchObject(SAMPLE_KEI_RETURN_2008.expected);
+  });
+});
+
+/* -------------------------------------------------------------------- */
+/*  総当たりの上限を超えた場合（登録車）                                 */
+/* -------------------------------------------------------------------- */
+
+/**
+ * QRの枚数が総当たりの上限（`MAX_PERMUTED_SEGMENTS = 8`）を超えたときの扱い。
+ *
+ * 上限を超えると総当たりを諦め、**読み取り順のまま1回だけ**試す。つまり
+ * 8枚以下では順序非依存だが、9枚以上では順序依存になる。このとき
+ * 割れた型式（`6AA-`）を黙って通しうるため、**警告を付けて成功を返す**。
+ *
+ * `AMBIGUOUS_ORDER` で失敗させないのは、上限を超えると総当たりしない以上、
+ * 利用者が券面どおりに並べ替えても解消しないからである。「並べ替えれば直る」
+ * という意味のコードを返すと嘘になり、**正しく並べて読んだQRまで読めなくなる**。
+ */
+describe('総当たりの上限を超えた場合（登録車）', () => {
+  /** 上限ちょうど（8枚）。総当たりが働く */
+  const AT_LIMIT = splitSegments(SAMPLE_2023.segments, [
+    [0, 5],
+    [1, 3],
+    [4, 3],
+  ]);
+
+  /** 上限超過（9枚）。総当たりを諦める */
+  const OVER_LIMIT = splitSegments(SAMPLE_2023.segments, [
+    [0, 5],
+    [1, 3],
+    [2, 4],
+    [4, 3],
+  ]);
+
+  it('前提: 割ったセグメントの枚数が意図どおり', () => {
+    expect(AT_LIMIT).toHaveLength(8);
+    expect(OVER_LIMIT).toHaveLength(9);
+  });
+
+  it('上限ちょうど（8枚）なら総当たりが働き、曖昧さを検出できる', () => {
+    // **これが警告を入れた理由そのもの。** 同じ券面でも、上限以内なら全順列を
+    // 突き合わせるので「他の並びでも成り立つ」ことに気付ける。細かく割ったこの
+    // フィクスチャでは、余りのチャンクから別の登録情報ブロックが組めてしまい
+    // `AMBIGUOUS_ORDER` になる（型式は同じなので形では決着しない）。
+    //
+    // 上限を超えると、この検出そのものが働かなくなる（次のテスト）
+    const result = parseElectronicShaken(AT_LIMIT, {
+      declaredDocument: SAMPLE_2023.declaredDocument,
+    });
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.code).toBe('AMBIGUOUS_ORDER');
+  });
+
+  it.each([
+    { label: '実データの登録車（5枚）', sample: SAMPLE_2023 },
+    { label: '実データの通知書（7枚）', sample: SAMPLE_DEREGISTERED_2016 },
+  ])('上限以下（$label）では並び順を検証するので警告は出ない', ({ sample }) => {
+    const result = parseElectronicShaken(sample.segments, {
+      declaredDocument: sample.declaredDocument,
+    });
+
+    expect(sample.segments.length).toBeLessThanOrEqual(8);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.warnings ?? []).toEqual([]);
+  });
+
+  it('上限を超えても（9枚）失敗させず、読み取り順の結果を返す', () => {
+    // ここで失敗させると、券面どおりに並べて読んだQRまで読めなくなる
+    const result = parseElectronicShaken(OVER_LIMIT, {
+      declaredDocument: SAMPLE_2023.declaredDocument,
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data).toMatchObject(SAMPLE_2023.expected);
+  });
+
+  it('上限を超えたら、並び順を検証していないことを警告する', () => {
+    const result = parseElectronicShaken(OVER_LIMIT, {
+      declaredDocument: SAMPLE_2023.declaredDocument,
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.warnings?.map((warning) => warning.code)).toContain('ORDER_NOT_VERIFIED');
+  });
+
+  it('警告のメッセージに読み取り内容を含めない（設計原則 2）', () => {
+    const result = parseElectronicShaken(OVER_LIMIT);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    for (const warning of result.warnings ?? []) {
+      expect(warning.message).not.toContain(SAMPLE_2023.expected.chassisNumber);
+      expect(warning.message).not.toContain(SAMPLE_2023.expected.plateNumber);
+    }
+  });
+
+  it('申告との食い違いがあれば、両方の警告が返る', () => {
+    // 警告の出どころが2つ（順序の検証・申告との突き合わせ）あり、
+    // どちらか一方しか見ていないと片方が黙って消える
+    const overLimit = splitSegments(SAMPLE_DEREGISTERED_2016.segments, [
+      [1, 3],
+      [3, 3],
+    ]);
+    const result = parseElectronicShaken(overLimit, {
+      declaredDocument: 'inspection-certificate',
+    });
+
+    expect(overLimit).toHaveLength(9);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data).toMatchObject(SAMPLE_DEREGISTERED_2016.expected);
+    expect(result.warnings?.map((warning) => warning.code)).toEqual(
+      expect.arrayContaining(['ORDER_NOT_VERIFIED', 'DOCUMENT_MISMATCH']),
+    );
+  });
+
+  it('軽自動車は枚数が多くても警告を出さない（元から順序非依存）', () => {
+    // 軽自動車はブロック番号で識別しており、総当たりを使っていない。
+    // 返納証明書は実データでQR7つあるので、割って9枚にする
+    const overLimit = splitSegments(SAMPLE_KEI_RETURN_2008.segments, [
+      [0, 3],
+      [1, 6],
+    ]);
+    const result = parseElectronicShaken(overLimit, {
+      declaredDocument: SAMPLE_KEI_RETURN_2008.declaredDocument,
+    });
+
+    expect(overLimit).toHaveLength(9);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.warnings ?? []).toEqual([]);
   });
 });
 
