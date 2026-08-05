@@ -95,8 +95,12 @@ pnpm workspaces によるモノレポ。将来的にモバイルアプリ（Reac
 
 ## 前提環境
 
-- Node.js 20.9 以上（Next.js 16 の要件。shadcn CLI は 20.18.1 以上を要求するため 20.18.1+ / 22 LTS 推奨）
+- Node.js **22**（`.node-version` で固定。CI もこのファイルを読むので、ローカルと CI で同じ版になる）。
+  `package.json` の `engines` は `>=20.9.0` のままだが、これは Next.js 16 が要求する**下限の宣言**で、
+  実際に検証している版とは別物
 - pnpm 10.15.1（`package.json` の `packageManager` で固定。corepack 経由で自動選択される）
+
+fnm / nvm を使っている場合は、リポジトリ直下で `fnm use`（`nvm use`）すると `.node-version` が読まれる。
 
 ## コマンド
 
@@ -111,6 +115,11 @@ pnpm typecheck        # 全パッケージの型チェック
 pnpm lint             # Lint
 pnpm build            # 全パッケージのビルド
 ```
+
+`typecheck` / `lint` / `test` / `build` は GitHub Actions（`.github/workflows/ci.yml`）でも
+push / PR ごとに流れる。**ただしカバー範囲は均一ではない**（`apps/web` にテストが無く、
+`packages/shaken-parser` に Lint が無い）。内訳は `ci.yml` 冒頭の表を参照。
+実機でのカメラ読み取り・iframe 埋め込みは CI では代替できないので、引き続き手動で確認する。
 
 `getUserMedia`（カメラ）はセキュアコンテキストでしか動かない。
 

@@ -1,0 +1,77 @@
+# 型チェック・Lint・テスト・ビルドを push / PR ごとに流す。
+#
+# 実在の車台番号・所有者情報はコミットできないため（CLAUDE.md 設計原則 2・3）、
+# ダミーへ置き換えたフィクスチャによるテストがパーサの唯一の安全網になる。
+# そのテストを流し忘れたコミットを検出するのが、このワークフローの目的。
+#
+# ■ カバー範囲は均一ではない
+#
+# ルートのスクリプトは `pnpm -r run <name>` で全パッケージに配るが、
+# **その script を持たないパッケージは黙ってスキップされる**。
+# 全ステップが緑でも、下表の ❌ は「実行されていない」だけで「問題が無い」ではない。
+#
+# | コマンド  | packages/shaken-parser | apps/web             |
+# | --------- | ---------------------- | -------------------- |
+# | typecheck | ✅ tsc --noEmit        | ✅ tsc --noEmit      |
+# | lint      | ❌ script 無し・素通り | ✅ ESLint            |
+# | test      | ✅ vitest              | ❌ script 無し・素通り |
+# | build     | ✅ 型定義のみ出力      | ✅ next build        |
+#
+# つまり **apps/web にはテストが無く、packages/shaken-parser には Lint が無い**。
+# どちらも導入は別タスク。埋めたらこの表も更新すること。
+#
+# 実機でのカメラ読み取り・iframe 埋め込みの動作確認は CI では代替できない。
+# 引き続き手動で、結果は PROGRESS.md の「検証状況」に残す。
+#
+# ■ 秘密情報は使わない
+#
+# NEXT_PUBLIC_ALLOWED_PARENT_ORIGINS を未設定のままビルドが通ることは、
+# CSP の frame-ancestors が 'self' へ安全側に倒れていることの確認にもなる
+# （apps/web/next.config.ts）。
+#
+# ■ デプロイには関与しない
+#
+# Vercel が push ごとに自動デプロイしている。ここはチェック専用。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 同じ ref の実行が重なったら、古い方を捨てる。
+# private リポジトリは Actions の実行時間に上限があるため、無駄を積まない。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # setup-node の cache: pnpm は pnpm が PATH に居ることを前提にするため、先に入れる。
+      # バージョンを指定していないのは、package.json の packageManager（pnpm@10.15.1）を
+      # 読ませるため。ここに書くと二重管理になる。
+      # （pnpm 11 以降へ上げる場合は、後継の pnpm/setup へ乗り換えること）
+      - uses: pnpm/action-setup@v6
+
+      # ローカルと同じ版を使う。バージョンの定義は .node-version の1箇所だけ。
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      # lockfile が package.json とずれていたら、ここで落とす
+      - run: pnpm install --frozen-lockfile
+
+      # 以降は1コマンド1ステップにする。まとめるとどれが落ちたかログを読むことになる
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build
