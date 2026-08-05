@@ -1,0 +1,16 @@
+{
+  /*
+   * このパッケージは TypeScript のソースをそのまま公開する内部パッケージ
+   * （Just-in-Time package）で、実行コードは各アプリのバンドラがトランスパイルする。
+   * そのため JS は出力せず、外部から型だけを参照できるように型定義のみを出力する。
+   * 相対 import は拡張子なしで書くこと（Turbopack / Metro / Vite が解決できる形）。
+   */
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "declarationDir": "./dist",
+    "rootDir": "./src"
+  },
+  "include": ["src/**/*.ts"]
+}
